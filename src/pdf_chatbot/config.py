@@ -1,0 +1,145 @@
+"""Configuration for pdf-chatbot.
+
+Reads from environment variables (and a `.env` file if python-dotenv is
+available) with sensible defaults pointing at the local Ollama stack.
+All values can be overridden per-instance when constructing models directly.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Optional
+
+
+def _getenv(key: str, default: Optional[str] = None) -> Optional[str]:
+    return os.getenv(key, default)
+
+
+def _getenv_bool(key: str, default: bool = False) -> bool:
+    val = _getenv(key)
+    if val is None:
+        return default
+    return val.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _getenv_float(key: str, default: float) -> float:
+    val = _getenv(key)
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except ValueError:
+        return default
+
+
+def _getenv_int(key: str, default: int) -> int:
+    val = _getenv(key)
+    if val is None:
+        return default
+    try:
+        return int(val)
+    except ValueError:
+        return default
+
+
+@dataclass
+class EmbedderConfig:
+    provider: str = "ollama"
+    base_url: str = "http://localhost:11434"
+    model: str = "nomic-embed-text:latest"
+    api_endpoint: Optional[str] = None
+    api_key: Optional[str] = None
+    api_model: Optional[str] = None
+
+    @classmethod
+    def from_env(cls) -> "EmbedderConfig":
+        return cls(
+            provider=_getenv("EMBEDDER_PROVIDER", "ollama"),
+            base_url=_getenv("EMBEDDER_BASE_URL", "http://localhost:11434"),
+            model=_getenv("EMBEDDER_MODEL", "nomic-embed-text:latest"),
+            api_endpoint=_getenv("EMBEDDER_API_ENDPOINT"),
+            api_key=_getenv("EMBEDDER_API_KEY"),
+            api_model=_getenv("EMBEDDER_API_MODEL"),
+        )
+
+
+@dataclass
+class ChatModelConfig:
+    provider: str = "ollama"
+    base_url: str = "http://localhost:11434"
+    model: str = "lfm3-omni:latest"
+    api_endpoint: Optional[str] = None
+    api_key: Optional[str] = None
+    api_model: Optional[str] = None
+
+    @classmethod
+    def from_env(cls) -> "ChatModelConfig":
+        return cls(
+            provider=_getenv("LLM_PROVIDER", "ollama"),
+            base_url=_getenv("LLM_BASE_URL", "http://localhost:11434"),
+            model=_getenv("LLM_MODEL", "lfm3-omni:latest"),
+            api_endpoint=_getenv("LLM_API_ENDPOINT"),
+            api_key=_getenv("LLM_API_KEY"),
+            api_model=_getenv("LLM_API_MODEL"),
+        )
+
+
+@dataclass
+class RAGConfig:
+    sim_threshold: float = 0.45
+    max_context_chunks: int = 40
+    chunk_chars: int = 900
+    chunk_overlap: int = 150
+
+    @classmethod
+    def from_env(cls) -> "RAGConfig":
+        return cls(
+            sim_threshold=_getenv_float("RAG_SIM_THRESHOLD", 0.45),
+            max_context_chunks=_getenv_int("RAG_MAX_CONTEXT_CHUNKS", 40),
+            chunk_chars=_getenv_int("RAG_CHUNK_CHARS", 900),
+            chunk_overlap=_getenv_int("RAG_CHUNK_OVERLAP", 150),
+        )
+
+
+@dataclass
+class PathConfig:
+    pdf_path: str = "data/Book - Chapter 8.pdf"
+    md_path: str = "data/Book - Chapter 8.md"
+    index_dir: str = "rag_index"
+
+    @classmethod
+    def from_env(cls) -> "PathConfig":
+        return cls(
+            pdf_path=_getenv("PDF_PATH", "data/Book - Chapter 8.pdf"),
+            md_path=_getenv("MD_PATH", "data/Book - Chapter 8.md"),
+            index_dir=_getenv("INDEX_DIR", "rag_index"),
+        )
+
+
+@dataclass
+class VoiceConfig:
+    rate: int = 170
+
+    @classmethod
+    def from_env(cls) -> "VoiceConfig":
+        return cls(rate=_getenv_int("VOICE_RATE", 170))
+
+
+@dataclass
+class AppConfig:
+    embedder: EmbedderConfig
+    chat: ChatModelConfig
+    rag: RAGConfig
+    paths: PathConfig
+    voice: VoiceConfig
+
+    @classmethod
+    def from_env(cls) -> "AppConfig":
+        return cls(
+            embedder=EmbedderConfig.from_env(),
+            chat=ChatModelConfig.from_env(),
+            rag=RAGConfig.from_env(),
+            paths=PathConfig.from_env(),
+            voice=VoiceConfig.from_env(),
+        )

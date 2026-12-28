@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf-chatbot"
+version = "0.1.0"
+description = "Modular PDF-to-chatbot pipeline using local LFM3-Omni (Ollama) with pluggable embedder/chat model APIs."
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "Lucas Castellano" }]
+dependencies = [
+    "requests>=2.31",
+    "numpy>=1.24",
+    "pymupdf>=1.23",
+    "pyttsx3>=2.99",
+]
+
+[project.optional-dependencies]
+voice = ["speechrecognition>=3.10", "pyaudio>=0.2.11"]
+dev = ["pytest>=7.0", "black>=23.0", "ruff>=0.1.0"]
+
+[project.scripts]
+pdf-chatbot = "pdf_chatbot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

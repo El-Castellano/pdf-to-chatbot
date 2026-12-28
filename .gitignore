@@ -1,0 +1,44 @@
+# Byte-compiled / optimized
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Package build artifacts
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Data / outputs (user-specific)
+data/*.pdf
+data/*.md
+rag_index/
+*.log
+
+# Python
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/

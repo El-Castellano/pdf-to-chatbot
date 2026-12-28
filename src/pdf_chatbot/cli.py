@@ -1,0 +1,92 @@
+"""Command-line interface for pdf-chatbot.
+
+Subcommands:
+    transcribe    PDF -> Markdown (vision transcription)
+    build-index   Build the RAG index from the Markdown
+    chat          Interactive voice/typed chatbot
+    config        Print resolved configuration
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .config import AppConfig
+from .models.factory import create_embedder, create_chat_model
+from .pipeline.transcribe import run as transcribe_run
+from . import rag as rag_mod
+from .pipeline.chatbot import run_chatbot
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pdf-chatbot",
+        description="Modular PDF-to-chatbot pipeline (local Ollama / LFM3-Omni).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_transcribe = sub.add_parser("transcribe", help="Transcribe PDF to Markdown")
+    p_transcribe.add_argument("pdf", nargs="?", help="Path to PDF file")
+    p_transcribe.add_argument("--md", help="Output Markdown path")
+    p_transcribe.add_argument("--dpi", type=int, default=150, help="Render DPI")
+
+    p_index = sub.add_parser("build-index", help="Build the RAG index")
+    p_index.add_argument("--md", help="Markdown file to index")
+
+    p_chat = sub.add_parser("chat", help="Start the interactive chatbot")
+
+    p_config = sub.add_parser("config", help="Print resolved configuration")
+
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    config = AppConfig.from_env()
+
+    if args.command == "config":
+        print("Embedder provider :", config.embedder.provider)
+        print("Embedder model    :", config.embedder.model)
+        print("Embedder base URL :", config.embedder.base_url)
+        print("Chat provider     :", config.chat.provider)
+        print("Chat model        :", config.chat.model)
+        print("Chat base URL     :", config.chat.base_url)
+        print("RAG threshold     :", config.rag.sim_threshold)
+        print("RAG max chunks    :", config.rag.max_context_chunks)
+        print("PDF path          :", config.paths.pdf_path)
+        print("MD path           :", config.paths.md_path)
+        print("Index dir         :", config.paths.index_dir)
+        return 0
+
+    if args.command == "transcribe":
+        from ..models.ollama import OllamaChatModel
+
+        pdf_path = Path(args.pdf) if args.pdf else Path(config.paths.pdf_path)
+        md_path = Path(args.md) if args.md else Path(config.paths.md_path)
+        chat_model = OllamaChatModel(
+            base_url=config.chat.base_url, model=config.chat.model
+        )
+        transcribe_run(pdf_path, md_path, chat_model, dpi=args.dpi)
+        return 0
+
+    if args.command == "build-index":
+        md_path = Path(args.md) if args.md else Path(config.paths.md_path)
+        index_dir = Path(config.paths.index_dir)
+        embedder = create_embedder(config=config.embedder)
+        rag_mod.build_index(md_path, index_dir, embedder, config.rag)
+        return 0
+
+    if args.command == "chat":
+        run_chatbot(config=config)
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
