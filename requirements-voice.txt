@@ -1,0 +1,4 @@
+# Voice input dependencies (optional, for speech-to-text via microphone)
+# Install with: pip install -r requirements-voice.txt
+speechrecognition>=3.10
+pyaudio>=0.2.11
