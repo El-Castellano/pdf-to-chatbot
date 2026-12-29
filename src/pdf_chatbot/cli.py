@@ -31,6 +31,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_transcribe.add_argument("pdf", nargs="?", help="Path to PDF file")
     p_transcribe.add_argument("--md", help="Output Markdown path")
     p_transcribe.add_argument("--dpi", type=int, default=150, help="Render DPI")
+    p_transcribe.add_argument(
+        "--language",
+        choices=["en", "fa"],
+        default=None,
+        help="Transcription language: en (vision LLM) or fa (khatkhan OCR for Farsi). Defaults to LANGUAGE_CODE in .env.",
+    )
 
     p_index = sub.add_parser("build-index", help="Build the RAG index")
     p_index.add_argument("--md", help="Markdown file to index")
@@ -57,20 +63,47 @@ def main(argv=None) -> int:
         print("Chat base URL     :", config.chat.base_url)
         print("RAG threshold     :", config.rag.sim_threshold)
         print("RAG max chunks    :", config.rag.max_context_chunks)
+        print("Language code     :", config.language.code)
+        print("Farsi OCR engine  :", config.language.ocr_engine)
+        print("Khatkhan command  :", config.language.khatkhan_command)
+        print("Khatkhan Nastaliq :", config.language.nastaliq)
         print("PDF path          :", config.paths.pdf_path)
         print("MD path           :", config.paths.md_path)
         print("Index dir         :", config.paths.index_dir)
         return 0
 
     if args.command == "transcribe":
-        from ..models.ollama import OllamaChatModel
+        language = args.language or config.language.code
 
         pdf_path = Path(args.pdf) if args.pdf else Path(config.paths.pdf_path)
         md_path = Path(args.md) if args.md else Path(config.paths.md_path)
-        chat_model = OllamaChatModel(
-            base_url=config.chat.base_url, model=config.chat.model
-        )
-        transcribe_run(pdf_path, md_path, chat_model, dpi=args.dpi)
+
+        if language == "fa":
+            from ..ocr.khatkhan import KhatkhanOCR
+
+            ocr = KhatkhanOCR(
+                command=config.language.khatkhan_command,
+                nastaliq=config.language.nastaliq,
+            )
+            if not ocr.is_available():
+                print(
+                    "ERROR: khatkhan CLI not found. Install with: "
+                    "pip install 'khatkhan[convert]' && khatkhan fetch",
+                    file=sys.stderr,
+                )
+                return 1
+            transcribe_run(
+                pdf_path, md_path, language="fa", ocr=ocr, dpi=args.dpi
+            )
+        else:
+            from ..models.ollama import OllamaChatModel
+
+            chat_model = OllamaChatModel(
+                base_url=config.chat.base_url, model=config.chat.model
+            )
+            transcribe_run(
+                pdf_path, md_path, language="en", chat_model=chat_model, dpi=args.dpi
+            )
         return 0
 
     if args.command == "build-index":

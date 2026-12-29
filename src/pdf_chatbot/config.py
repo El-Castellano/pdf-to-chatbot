@@ -127,12 +127,30 @@ class VoiceConfig:
 
 
 @dataclass
+class LanguageConfig:
+    code: str = "en"  # "en" or "fa"
+    ocr_engine: str = "vision"  # "vision" or "khatkhan" (Farsi OCR)
+    khatkhan_command: str = "khatkhan"
+    nastaliq: bool = False
+
+    @classmethod
+    def from_env(cls) -> "LanguageConfig":
+        return cls(
+            code=_getenv("LANGUAGE_CODE", "en"),
+            ocr_engine=_getenv("Farsi_OCR_ENGINE", "vision"),
+            khatkhan_command=_getenv("KHATKHAN_COMMAND", "khatkhan"),
+            nastaliq=_getenv_bool("KHATKHAN_NASTALIQ", False),
+        )
+
+
+@dataclass
 class AppConfig:
     embedder: EmbedderConfig
     chat: ChatModelConfig
     rag: RAGConfig
     paths: PathConfig
     voice: VoiceConfig
+    language: LanguageConfig
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -142,4 +160,5 @@ class AppConfig:
             rag=RAGConfig.from_env(),
             paths=PathConfig.from_env(),
             voice=VoiceConfig.from_env(),
+            language=LanguageConfig.from_env(),
         )

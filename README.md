@@ -15,6 +15,7 @@ subclassing the base classes or using the generic HTTP clients.
   the chatbot can combine evidence across multiple pages.
 * **Chatbot with voice**: speak your question (or type it), get a cited answer,
   and hear it spoken back via offline TTS (pyttsx3).
+* **Farsi / Persian support**: transcribe Persian PDFs with [khatkhan OCR](https://github.com/RezaRoustaei/khatkhan) (offline, CPU-only, handles ZWNJ and Nastaliq), then chat in Farsi with a Qwen ~2B model.
 * **Modular models**: `Embedder` and `ChatModel` are abstract base classes.
   Bring your own API by subclassing them or using `HTTPEmbedder` /
   `HTTPChatModel`.
@@ -40,6 +41,8 @@ pdf-chatbot-product/
 │   │   ├── transcribe.py # PDF -> Markdown
 │   │   └── chatbot.py    # interactive voice/typed chatbot
 │   ├── cli.py            # CLI entry point
+│   ├── ocr/              # OCR engines (khatkhan for Farsi)
+│   │   └── khatkhan.py   # Khatkhan OCR wrapper for Persian
 │   └── __main__.py       # python -m pdf_chatbot
 ├── data/                 # put your PDF here (gitignored)
 └── tests/
@@ -119,6 +122,48 @@ answer back.
 
 Say `exit`, `quit`, or `stop` to end.
 
+### Transcribing Farsi / Persian PDFs with Khatkhan OCR
+
+For Persian PDFs, use [khatkhan OCR](https://github.com/RezaRoustaei/khatkhan) —
+a free, small, offline OCR engine for printed Persian that runs on CPU.
+
+1. Install khatkhan:
+   ```bash
+   pip install "khatkhan[convert]"
+   khatkhan fetch
+   ```
+
+2. Configure `.env` for Farsi:
+   ```bash
+   LANGUAGE_CODE=fa
+   Farsi_OCR_ENGINE=khatkhan
+   LLM_MODEL=qwen3:1.7b   # ~1.7B params, strong multilingual (incl. Persian)
+   ```
+
+3. Pull the Qwen chat model into Ollama:
+   ```bash
+   ollama pull qwen3:1.7b
+   ```
+
+4. Transcribe and chat as usual:
+   ```bash
+   pdf-chatbot transcribe data/your-farsi-book.pdf
+   pdf-chatbot build-index
+   pdf-chatbot chat
+   ```
+
+Khatkhan handles ZWNJ (half-space), Persian k/y, Arabic-Indic digits, footnote
+numbers, and Nastaliq script (`KHATKHAN_NASTALIQ=true` in `.env`).
+
+### Recommended models for Farsi
+
+| Role | Model | Size | Notes |
+|------|-------|------|-------|
+| Embedder | `heydariAI/persian-embeddings` | 0.6B | Apache 2.0, fine-tuned XLM-RoBERTa on Persian. Use via custom HTTP endpoint (sentence-transformers). |
+| Embedder (Ollama) | `nomic-embed-text:latest` | — | Multilingual, simpler Ollama setup. |
+| Chat | `qwen3:1.7b` | 1.7B | Strong multilingual including Persian. |
+| Chat (alt) | `qwen2.5:1.5b` | 1.5B | Good multilingual support. |
+
 ## Using your own API (modular models)
 
 The embedder and chat model are abstract base classes. To plug in a different
@@ -152,10 +197,13 @@ box.
 
 ```
 pdf-chatbot config              # print resolved configuration
-pdf-chatbot transcribe [PDF]    # transcribe PDF to Markdown
+pdf-chatbot transcribe [PDF]    # transcribe PDF to Markdown (--language fa for Farsi)
 pdf-chatbot build-index         # build the RAG index
 pdf-chatbot chat                # start the interactive chatbot
 ```
+
+`pdf-chatbot transcribe` accepts `--language en|fa` (default `en`) and `--dpi N`.
+When `--language fa`, it uses khatkhan OCR instead of the vision LLM.
 
 ## License
 
