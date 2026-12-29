@@ -86,6 +86,11 @@ def _prompts(language: str) -> tuple[str, str]:
 # Rendering
 # --------------------------------------------------------------------------- #
 
+def _safe_str(s: str) -> str:
+    """Make a string safe for console output on Windows (cp1252)."""
+    return s.encode("ascii", "replace").decode("ascii")
+
+
 def render_page_to_png(doc: pymupdf.Document, page_index: int, dpi: int) -> bytes:
     """Render a single PDF page to PNG bytes at the given DPI."""
     page = doc[page_index]
@@ -174,15 +179,15 @@ def run(
 ) -> None:
     """Transcribe every page of ``pdf_path`` into ``md_path``."""
     if not pdf_path.exists():
-        print(f"ERROR: PDF not found: {pdf_path}", file=sys.stderr)
+        print(f"ERROR: PDF not found: {_safe_str(str(pdf_path))}", file=sys.stderr)
         sys.exit(1)
 
     doc = pymupdf.open(pdf_path)
     total = doc.page_count
     engine = "khatkhan OCR (Persian)" if language == "fa" else "vision LLM"
-    print(f"PDF: {pdf_path}  ({total} pages)")
+    print(f"PDF: {_safe_str(str(pdf_path))}  ({total} pages)")
     print(f"Language: {language}  Engine: {engine}  DPI: {dpi}")
-    print(f"Output: {md_path}")
+    print(f"Output: {_safe_str(str(md_path))}")
     print()
 
     done = already_done(md_path)
@@ -232,7 +237,7 @@ def run(
             print(f"  done in {elapsed:.1f}s", flush=True)
 
     print()
-    print(f"Complete: {md_path} ({total} pages)")
+    print(f"Complete: {_safe_str(str(md_path))} ({total} pages)")
 
 
 __all__ = ["run", "transcribe_page"]

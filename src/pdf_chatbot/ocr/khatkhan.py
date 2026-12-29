@@ -23,12 +23,18 @@ This module wraps khatkhan so the pdf-chatbot pipeline can:
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Optional
 
 import pymupdf  # PyMuPDF
+
+# khatkhan's --help and output contain Persian characters; on Windows the
+# default console encoding (cp1252) cannot encode them, causing the CLI to
+# crash. Force UTF-8 for all khatkhan subprocesses.
+_KHATKHAN_ENV = dict(os.environ, PYTHONIOENCODING="utf-8")
 
 
 class KhatkhanOCR:
@@ -52,6 +58,7 @@ class KhatkhanOCR:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                env=_KHATKHAN_ENV,
             )
             return result.returncode == 0
         except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -81,7 +88,10 @@ class KhatkhanOCR:
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
+                env=_KHATKHAN_ENV,
             )
             if result.returncode != 0:
                 raise RuntimeError(
@@ -95,7 +105,10 @@ class KhatkhanOCR:
             [self.command, "convert", str(pdf_path), "-"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=600,
+            env=_KHATKHAN_ENV,
         )
         if result.returncode != 0:
             raise RuntimeError(
