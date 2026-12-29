@@ -27,7 +27,8 @@ Example (custom embedder)::
 
 from __future__ import annotations
 
-from typing import List, Dict, Optional
+import json
+from typing import Iterator, List, Dict, Optional
 import requests
 
 from .base import Embedder, ChatModel
@@ -164,6 +165,54 @@ class HTTPChatModel(ChatModel):
         )
         resp.raise_for_status()
         return self._parse_response(resp.json())
+
+    def chat_stream(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.3,
+    ) -> Iterator[str]:
+        """Stream chat completion tokens from an OpenAI-compatible endpoint.
+
+        Defaults to OpenAI-compatible SSE streaming format.
+        Override :meth:`_parse_stream_chunk` for other APIs.
+        """
+        payload = self._build_request(messages, temperature)
+        payload["stream"] = True
+        resp = requests.post(
+            self.endpoint,
+            json=payload,
+            headers=self.headers,
+            stream=True,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            line_text = line.decode("utf-8") if isinstance(line, bytes) else line
+            if line_text.startswith("data:"):
+                data_str = line_text[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    data = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                content = self._parse_stream_chunk(data)
+                if content:
+                    yield content
+
+    def _parse_stream_chunk(self, data: dict) -> str:
+        """Override this to match your API's streaming response format.
+
+        Default assumes OpenAI-compatible SSE shape:
+        {"choices": [{"delta": {"content": "..."}}]}
+        """
+        choices = data.get("choices", [])
+        if not choices:
+            return ""
+        delta = choices[0].get("delta", {})
+        return delta.get("content", "") or ""
 
 
 __all__ = ["HTTPEmbedder", "HTTPChatModel"]

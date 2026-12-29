@@ -9,7 +9,8 @@ headers, retries, timeouts) without rewriting the HTTP logic.
 
 from __future__ import annotations
 
-from typing import List, Dict
+import json
+from typing import Iterator, List, Dict
 import requests
 
 from .base import Embedder, ChatModel
@@ -77,6 +78,41 @@ class OllamaChatModel(ChatModel):
         )
         resp.raise_for_status()
         return resp.json()["message"]["content"].strip()
+
+    def chat_stream(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.3,
+    ) -> Iterator[str]:
+        """Stream chat response tokens as they arrive from Ollama.
+
+        Yields text chunks as the model generates them.
+        """
+        resp = requests.post(
+            f"{self.base_url}/api/chat",
+            json={
+                "model": self.model,
+                "stream": True,
+                "messages": messages,
+                "options": {"temperature": temperature},
+            },
+            stream=True,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            message = data.get("message", {})
+            content = message.get("content", "")
+            if content:
+                yield content
+            if data.get("done", False):
+                break
 
 
 __all__ = ["OllamaEmbedder", "OllamaChatModel"]

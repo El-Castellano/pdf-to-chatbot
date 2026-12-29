@@ -12,7 +12,7 @@ HTTP clients in :mod:`pdf_chatbot.models.custom`) and wire them in via
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import List, Dict
+from typing import Iterator, List, Dict
 
 
 class Embedder(ABC):
@@ -58,6 +58,24 @@ class ChatModel(ABC):
 
         Returns:
             The model's text response.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def chat_stream(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.3,
+    ) -> Iterator[str]:
+        """Stream chat completion tokens as they arrive.
+
+        Args:
+            messages: Conversation history, each item a dict with ``role``
+                ("system", "user", "assistant") and ``content``.
+            temperature: Sampling temperature (0 = deterministic).
+
+        Yields:
+            Text chunks as the model generates them.
         """
         raise NotImplementedError
 

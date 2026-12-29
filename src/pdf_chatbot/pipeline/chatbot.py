@@ -14,7 +14,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from ..config import AppConfig, RAGConfig
 from ..models.base import Embedder, ChatModel
@@ -132,6 +132,57 @@ def answer_question(
     messages.append({"role": "user", "content": user_prompt})
 
     return chat_model.chat(messages, temperature=0.3)
+
+
+def stream_answer(
+    question: str,
+    chunks: list,
+    embeddings,
+    embedder: Embedder,
+    chat_model: ChatModel,
+    rag: RAGConfig,
+    language: str = "en",
+    history: list[dict] | None = None,
+) -> Iterator[str]:
+    """Stream answer tokens as they arrive from the chat model.
+
+    Yields text chunks as the model generates them.
+    """
+    hits = rag_mod.retrieve_all(question, chunks, embeddings, embedder, rag)
+
+    context_parts = []
+    sources = []
+    for idx, score in hits:
+        ch = chunks[idx]
+        context_parts.append(f"[Page {ch['page']}] {ch['text']}")
+        sources.append(f"page {ch['page']}")
+
+    context = "\n\n".join(context_parts)
+
+    history_text = ""
+    if history:
+        history_lines = []
+        for h in history:
+            role = h.get("role", "user")
+            content = h.get("content", "")
+            history_lines.append(f"{role.capitalize()}: {content}")
+        history_text = "\n".join(history_lines[-6:])
+
+    system_prompt = SYSTEM_PROMPTS.get(language, SYSTEM_PROMPTS["en"])
+    user_prompt = USER_PROMPTS.get(language, USER_PROMPTS["en"]).format(
+        context=context or "(none)",
+        history=history_text or "(none yet)",
+        question=question,
+    )
+
+    print(f"\nRetrieved {len(hits)} excerpt(s) from: {', '.join(sources)}\n")
+
+    messages = [{"role": "system", "content": system_prompt}]
+    if history:
+        messages.extend(history)
+    messages.append({"role": "user", "content": user_prompt})
+
+    yield from chat_model.chat_stream(messages, temperature=0.3)
 
 
 # --------------------------------------------------------------------------- #
@@ -307,9 +358,11 @@ def run_chatbot(
         # --- Show question ------------------------------------------------
         print(f"\n[You] {question}")
 
-        # --- Generate answer ----------------------------------------------
+        # --- Generate answer (streaming) -----------------------------------
         try:
-            ans = answer_question(
+            full_answer = ""
+            print(f"\n[Chatbot] ", end="", flush=True)
+            for chunk in stream_answer(
                 question,
                 chunks,
                 embeddings,
@@ -318,7 +371,11 @@ def run_chatbot(
                 config.rag,
                 language=language,
                 history=conversation_history,
-            )
+            ):
+                full_answer += chunk
+                print(chunk, end="", flush=True)
+            print()  # newline after streaming
+
         except Exception as exc:  # noqa: BLE001
             print(f"\n[Error answering: {exc}]")
             if tts is not None:
@@ -327,18 +384,15 @@ def run_chatbot(
 
         # --- Store in history ---------------------------------------------
         conversation_history.append({"role": "user", "content": question})
-        conversation_history.append({"role": "assistant", "content": ans})
+        conversation_history.append({"role": "assistant", "content": full_answer})
 
         # Keep history bounded to last 20 exchanges
         if len(conversation_history) > 40:
             conversation_history = conversation_history[-40:]
 
-        # --- Show answer --------------------------------------------------
-        print(f"\n[Chatbot] {ans}")
-
         # --- Speak answer -------------------------------------------------
         if tts is not None:
-            tts.speak(ans)
+            tts.speak(full_answer)
 
 
-__all__ = ["run_chatbot", "answer_question"]
+__all__ = ["run_chatbot", "answer_question", "stream_answer"]

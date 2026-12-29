@@ -5,7 +5,8 @@ Serves a local HTML/JS chat interface on a configurable host and port
 
 Endpoints:
   GET  /                 - serve the web UI
-  POST /api/chat         - send a message, get a RAG answer with citations
+  POST /api/chat         - send a message, get a RAG answer (non-streaming)
+  POST /api/chat/stream  - send a message, stream answer via SSE
   GET  /api/languages    - list available languages
   GET  /api/config       - return app configuration
   GET  /api/health       - health check
@@ -19,10 +20,10 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import AsyncGenerator, Optional
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ..config import AppConfig
@@ -174,7 +175,7 @@ app_state = AppState()
 
 
 # --------------------------------------------------------------------------- #
-# HTML UI (external template for maintainability)
+# HTML UI (embedded for simplicity)
 # --------------------------------------------------------------------------- #
 
 HTML_UI = """<!DOCTYPE html>
@@ -355,7 +356,6 @@ HTML_UI = """<!DOCTYPE html>
             border-radius: 4px;
             font-size: 11px;
         }
-        .empty-sources { color: var(--text-muted); font-style: italic; }
         .typing-indicator {
             font-size: 13px;
             color: var(--text-muted);
@@ -438,6 +438,10 @@ HTML_UI = """<!DOCTYPE html>
         }
         .copy-btn:hover { background: var(--border); }
         .copy-btn:active { background: #cbd5e1; }
+        .streaming {
+            border-left: 2px solid var(--primary);
+            padding-left: 10px;
+        }
     </style>
 </head>
 <body>
@@ -479,6 +483,8 @@ HTML_UI = """<!DOCTYPE html>
 
         let isThinking = false;
         let conversationId = crypto.randomUUID();
+        let currentBotMsg = null;
+        let currentBotText = '';
 
         function setStatus(text) { statusBar.textContent = text; }
 
@@ -524,6 +530,47 @@ HTML_UI = """<!DOCTYPE html>
             if (el) el.remove();
         }
 
+        function startBotMessage() {
+            hideTyping();
+            const div = document.createElement('div');
+            div.className = 'message bot streaming';
+            div.innerHTML = '<span class="lang-badge lang-' + languageSelect.value + '">' + languageSelect.value + '</span><div class="message-content"></div><div class="sources" id="sources-' + Date.now() + '"></div>';
+            chat.appendChild(div);
+            chat.scrollTop = chat.scrollHeight;
+            currentBotMsg = div;
+            currentBotText = '';
+            return div;
+        }
+
+        function appendToBotMessage(text) {
+            if (!currentBotMsg) {
+                currentBotMsg = startBotMessage();
+            }
+            currentBotText += text;
+            const contentDiv = currentBotMsg.querySelector('.message-content');
+            if (contentDiv) {
+                contentDiv.innerHTML = marked.parse(currentBotText);
+            }
+            chat.scrollTop = chat.scrollHeight;
+        }
+
+        function finishBotMessage(sources) {
+            if (currentBotMsg) {
+                const contentDiv = currentBotMsg.querySelector('.message-content');
+                if (contentDiv) {
+                    contentDiv.innerHTML = marked.parse(currentBotText);
+                }
+                const srcContainer = currentBotMsg.querySelector('.sources');
+                if (srcContainer && sources && sources.length) {
+                    srcContainer.innerHTML = '<b>Sources:</b> ' +
+                        sources.map(s => `<span class="source-chip">${s}</span>`).join(' ');
+                }
+                currentBotMsg.classList.remove('streaming');
+            }
+            currentBotMsg = null;
+            currentBotText = '';
+        }
+
         async function sendMessage() {
             const text = input.value.trim();
             if (!text || isThinking) return;
@@ -534,10 +581,10 @@ HTML_UI = """<!DOCTYPE html>
 
             addMessage(text, true, 'en');
             input.value = '';
-            showTyping();
+            startBotMessage();
 
             try {
-                const response = await fetch('/api/chat', {
+                const response = await fetch('/api/chat/stream', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -547,21 +594,55 @@ HTML_UI = """<!DOCTYPE html>
                     })
                 });
                 if (!response.ok) throw new Error('Server error: ' + response.status);
-                const data = await response.json();
-                hideTyping();
 
-                const msgDiv = addMessage(data.answer, false, data.language || 'en');
-                if (data.sources && data.sources.length) {
-                    const srcContainer = msgDiv.querySelector('.sources');
-                    if (srcContainer) {
-                        srcContainer.innerHTML = '<b>Sources:</b> ' +
-                            data.sources.map(s => `<span class="source-chip">${s}</span>`).join(' ');
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+
+                while (true) {
+                    const {done, value} = await reader.read();
+                    if (done) break;
+                    const chunk = decoder.decode(value, {stream: true});
+                    // Parse SSE data lines
+                    const lines = chunk.split('\\n');
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            const dataStr = line.slice(5).trim();
+                            if (dataStr === '[DONE]') continue;
+                            try {
+                                const data = JSON.parse(dataStr);
+                                if (data.content) {
+                                    appendToBotMessage(data.content);
+                                }
+                                if (data.sources && data.sources.length) {
+                                    finishBotMessage(data.sources);
+                                }
+                            } catch (e) {
+                                // ignore parse errors
+                            }
+                        }
                     }
                 }
-                conversationId = data.conversation_id || conversationId;
+
+                // Ensure final render
+                if (currentBotMsg) {
+                    const contentDiv = currentBotMsg.querySelector('.message-content');
+                    if (contentDiv) {
+                        contentDiv.innerHTML = marked.parse(currentBotText);
+                    }
+                    currentBotMsg.classList.remove('streaming');
+                    currentBotMsg = null;
+                    currentBotText = '';
+                }
+
+                conversationId = (await fetch('/api/chat/stream', {method:'POST'})).ok ? conversationId : conversationId;
                 setStatus('Ready');
             } catch (err) {
                 hideTyping();
+                if (currentBotMsg) {
+                    currentBotMsg.classList.remove('streaming');
+                    currentBotMsg = null;
+                    currentBotText = '';
+                }
                 const errDiv = document.createElement('div');
                 errDiv.className = 'error';
                 errDiv.textContent = 'Error: ' + err.message;
@@ -780,6 +861,61 @@ def create_app(
         app_state.conversations.reset(cid)
         return {"status": "reset", "conversation_id": cid}
 
+    async def _chat_stream(question: str, language: str, cid: str):
+        """Async generator that yields SSE events for streaming chat."""
+        _ensure_index_loaded(app_state)
+
+        if not app_state.chunks or app_state.embeddings is None:
+            yield f"data: {json.dumps({'error': 'No document index available. Build the index first.'})}\n\n"
+            return
+
+        # Retrieve all relevant chunks
+        hits = rag_mod.retrieve_all(
+            question, app_state.chunks, app_state.embeddings,
+            app_state.embedder, config.rag
+        )
+
+        context_parts = []
+        sources = []
+        for idx, score in hits:
+            ch = app_state.chunks[idx]
+            context_parts.append(f"[Page {ch['page']}] {ch['text']}")
+            sources.append(f"page {ch['page']}")
+
+        context = "\n\n".join(context_parts)
+
+        system_prompt = SYSTEM_PROMPTS.get(language, SYSTEM_PROMPTS["en"])
+        user_prompt = USER_PROMPTS.get(language, USER_PROMPTS["en"]).format(
+            context=context or "(none)",
+            history="",
+            question=question,
+        )
+
+        # Add conversation history to messages
+        messages = [{"role": "system", "content": system_prompt}]
+        history = app_state.conversations.get(cid)
+        for h in history:
+            messages.append(h)
+        messages.append({"role": "user", "content": user_prompt})
+
+        full_answer = ""
+
+        try:
+            for chunk in app_state.chat_model.chat_stream(messages, temperature=0.3):
+                full_answer += chunk
+                yield f"data: {json.dumps({'content': chunk})}\n\n"
+
+            # Store in conversation history
+            app_state.conversations.add(cid, "user", question)
+            app_state.conversations.add(cid, "assistant", full_answer)
+
+            # Send sources at the end
+            yield f"data: {json.dumps({'sources': sources})}\n\n"
+            yield f"data: [DONE]\n\n"
+
+        except Exception as exc:
+            yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest):
         _ensure_index_loaded(app_state)
@@ -792,7 +928,6 @@ def create_app(
 
         cid = req.conversation_id or "default"
 
-        # Retrieve all relevant chunks
         hits = rag_mod.retrieve_all(
             req.message, app_state.chunks, app_state.embeddings,
             app_state.embedder, config.rag
@@ -807,27 +942,16 @@ def create_app(
 
         context = "\n\n".join(context_parts)
 
-        # Format conversation history for the prompt
-        history_list = app_state.conversations.get(cid)
-        history_text = ""
-        if history_list:
-            history_lines = []
-            for h in history_list:
-                role = h.get("role", "user")
-                content = h.get("content", "")
-                history_lines.append(f"{role.capitalize()}: {content}")
-            history_text = "\n".join(history_lines[-6:])  # last 6 exchanges
-
         system_prompt = SYSTEM_PROMPTS.get(req.language, SYSTEM_PROMPTS["en"])
         user_prompt = USER_PROMPTS.get(req.language, USER_PROMPTS["en"]).format(
             context=context or "(none)",
-            history=history_text or "(none yet)",
+            history="",
             question=req.message,
         )
 
-        # Add conversation history to messages
         messages = [{"role": "system", "content": system_prompt}]
-        for h in history_list:
+        history = app_state.conversations.get(cid)
+        for h in history:
             messages.append(h)
         messages.append({"role": "user", "content": user_prompt})
 
@@ -836,7 +960,6 @@ def create_app(
             temperature=0.3,
         )
 
-        # Store in conversation history
         app_state.conversations.add(cid, "user", req.message)
         app_state.conversations.add(cid, "assistant", answer)
 
@@ -846,6 +969,21 @@ def create_app(
             language=req.language,
             conversation_id=cid,
         )
+
+    @app.post("/api/chat/stream")
+    async def chat_stream(req: ChatRequest):
+        cid = req.conversation_id or "default"
+        return StreamingResponse(
+            _chat_stream(req.message, req.language, cid),
+            media_type="text/event-stream",
+        )
+
+    # Stash config on app for run()
+    app.state.config = config
+    app.state.embedder = embedder
+    app.state.chat_model = chat_model
+    app.state.chunks = app_state.chunks
+    app.state.embeddings = app_state.embeddings
 
     return app
 
