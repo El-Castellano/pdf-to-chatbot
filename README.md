@@ -56,6 +56,8 @@ pdf-chatbot-product/
 │   │   └── pyttsx3.py    # pyttsx3 TTS (default)
 │   ├── ui/               # Terminal user interface (Rich)
 │   │   └── tui.py        # Rich-based chat TUI
+│   ├── web/              # Local web UI (FastAPI)
+│   │   └── app.py        # FastAPI app + web UI server
 │   └── __main__.py       # python -m pdf_chatbot
 ├── data/                 # put your PDF here (gitignored)
 └── tests/
@@ -244,6 +246,30 @@ pdf-chatbot chat --no-tts     # text answers, no speaking
 pdf-chatbot chat --voice --no-tts  # voice input, text-only answers
 ```
 
+## Web UI
+
+A browser-based chat interface runs on localhost. It includes a language
+selector (English / Farsi), chat with RAG + cited sources, and optional voice.
+
+```
+pdf-chatbot web                    # http://localhost:92048
+pdf-chatbot web --host 127.0.0.1   # localhost only
+pdf-chatbot web --port 8080        # custom port
+```
+
+**Features:**
+- Language selector at the top (English / Farsi)
+- Type questions, get cited answers in the browser
+- Persistent chat history in the session
+- Works on any device on your network (bind to `0.0.0.0`)
+
+**CLI flags:**
+```
+pdf-chatbot web              # host 0.0.0.0, port 48092
+pdf-chatbot web --host 127.0.0.1 --port 48092
+pdf-chatbot web --host 0.0.0.0 --port 8080
+```
+
 ## Using your own API (modular models)
 
 The embedder and chat model are abstract base classes. To plug in a different
@@ -280,6 +306,7 @@ pdf-chatbot config              # print resolved configuration
 pdf-chatbot transcribe [PDF]    # transcribe PDF to Markdown (--language fa for Farsi)
 pdf-chatbot build-index         # build the RAG index
 pdf-chatbot chat                # start the interactive chatbot
+pdf-chatbot web                 # start the local web UI (http://localhost:48092)
 ```
 
 `pdf-chatbot transcribe` accepts `--language en|fa` (default `en`) and `--dpi N`.

@@ -22,6 +22,7 @@ from . import rag as rag_mod
 from .stt import create_stt
 from .tts import create_tts
 from .ui import ChatTUI
+from .web import run as run_web
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -64,6 +65,19 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Disable text-to-speech (show answers as text only).",
+    )
+
+    p_web = sub.add_parser("web", help="Start the local web UI")
+    p_web.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Host to bind the web server to (default: 0.0.0.0)",
+    )
+    p_web.add_argument(
+        "--port",
+        type=int,
+        default=48092,
+        help="Port to bind the web server to (default: 48092). Must be 0-65535.",
     )
 
     p_config = sub.add_parser("config", help="Print resolved configuration")
@@ -177,6 +191,10 @@ def main(argv=None) -> int:
             tts_enabled=not args.no_tts,
         )
         tui.run()
+        return 0
+
+    if args.command == "web":
+        run_web(host=args.host, port=args.port, config=config)
         return 0
 
     parser.print_help()
