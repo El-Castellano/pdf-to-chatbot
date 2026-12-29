@@ -806,15 +806,27 @@ def create_app(
 
         context = "\n\n".join(context_parts)
 
+        # Format conversation history for the prompt
+        history_list = app_state.conversations.get(cid)
+        history_text = ""
+        if history_list:
+            history_lines = []
+            for h in history_list:
+                role = h.get("role", "user")
+                content = h.get("content", "")
+                history_lines.append(f"{role.capitalize()}: {content}")
+            history_text = "\n".join(history_lines[-6:])  # last 6 exchanges
+
         system_prompt = SYSTEM_PROMPTS.get(req.language, SYSTEM_PROMPTS["en"])
         user_prompt = USER_PROMPTS.get(req.language, USER_PROMPTS["en"]).format(
-            context=context, question=req.message
+            context=context or "(none)",
+            history=history_text or "(none yet)",
+            question=req.message,
         )
 
         # Add conversation history to messages
         messages = [{"role": "system", "content": system_prompt}]
-        history = app_state.conversations.get(cid)
-        for h in history:
+        for h in history_list:
             messages.append(h)
         messages.append({"role": "user", "content": user_prompt})
 
