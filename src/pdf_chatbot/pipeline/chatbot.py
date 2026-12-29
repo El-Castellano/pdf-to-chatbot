@@ -3,6 +3,10 @@
 Hear your question (voice via local STT, or typed), retrieve ALL relevant
 excerpts from the RAG index (not just top-k), answer with the chat model
 citing pages, and speak the answer back via local TTS.
+
+Features conversational memory and general conversation capability —
+the chatbot can answer from the document context or from general knowledge,
+and remembers what was discussed earlier.
 """
 
 from __future__ import annotations
@@ -21,7 +25,64 @@ from ..tts import TTS, create_tts
 
 
 # --------------------------------------------------------------------------- #
-# Answer using ALL retrieved context
+# Conversational system prompts
+# --------------------------------------------------------------------------- #
+
+SYSTEM_PROMPTS = {
+    "en": """You are a friendly, conversational assistant with access to a book chapter's contents.
+
+Your job is to have a natural conversation with the user. You can answer using:
+1. The provided document excerpts (when relevant) — cite page numbers like "According to page 14..."
+2. Your own general knowledge (when the answer isn't in the document) — mention it's general knowledge
+
+Guidelines:
+- Keep a warm, conversational tone. Don't be overly formal or robotic.
+- Remember what was discussed earlier in this conversation and reference it when relevant.
+- If document excerpts are provided and relevant, use them as the primary source and cite pages.
+- If the answer isn't in the document, answer from your general knowledge and say it's not from the document.
+- You can chat about topics unrelated to the document too — be helpful and engaging.
+- Never invent page numbers or document content that doesn't exist.""",
+
+    "fa": """شما یک دستیار دوستانه و مصاحبه‌ای هستید که به محتوای یک فصل کتاب دسترسی دارید.
+
+وظیفه شما انجام دادن یک گفتوگوی طبیعی با کاربر است. شما می‌توانید پاسخ دهید از:
+1. مقاطع حاضر از سند (when related) — شماره صفحه را mention کنید مثل "در صفحه ۱۴..."
+2. دانش عمومی خود شما (when the answer isn't in the document) — بگویید که از دانش عمومی است
+
+راهنمایی‌ها:
+- لهجه دوستانه و مصاحبه‌ای داشته باشید. رسمی یا رباتیک نباشید.
+- به آنچه در این گفتگو قبلاً بحث شده یاد داشته باشید و وقتی مربوط است ارجاع دهید.
+- اگر مقاطع سند ارائه شده و مرتبط است، از آن‌ها به عنوان منبع اصلی استفاده کنید و شماره صفحات را mention کنید.
+- اگر پاسخ در سند نیست، از دانش عمومی پاسخ دهید و بگویید که از دانش عمومی است.
+- شما می‌توانید درباره موضوعات غیرمتعلق به سند هم صحبت کنید — مفید و جذاب باشید.
+- هرگز شماره صفحات یا محتوای سند کاذب ایجاد نکنید.""",
+}
+
+USER_PROMPTS = {
+    "en": """Context from document (relevant excerpts, may be empty):
+{context}
+
+Previous conversation:
+{history}
+
+User's question: {question}
+
+Respond naturally and conversationally. Use the document context if relevant (cite page numbers). Otherwise answer from your general knowledge and say it's not from the document. Keep it friendly and engaging.""",
+
+    "fa": """متن سند (مقاطع مرتبط، ممکن است خالی باشد):
+{context}
+
+گفتگوی قبلی:
+{history}
+
+سوال کاربر: {question}
+
+بقیه به صورت طبیعی و دوستانه پاسخ دهید. اگر متن سند مربوط است (شماره صفحات را mention کنید). اگر نیست، از دانش عمومی پاسخ دهید و بگویید که از سند نیست. به صورت مصاحبه‌ای بنویسید.""",
+}
+
+
+# --------------------------------------------------------------------------- #
+# Answer using ALL retrieved context + conversation memory
 # --------------------------------------------------------------------------- #
 
 def answer_question(
@@ -31,6 +92,8 @@ def answer_question(
     embedder: Embedder,
     chat_model: ChatModel,
     rag: RAGConfig,
+    language: str = "en",
+    history: list[dict] | None = None,
 ) -> str:
     hits = rag_mod.retrieve_all(question, chunks, embeddings, embedder, rag)
 
@@ -43,25 +106,31 @@ def answer_question(
 
     context = "\n\n".join(context_parts)
 
-    system = """You are a helpful assistant answering questions about a book chapter.
+    # Format conversation history for the prompt
+    history_text = ""
+    if history:
+        history_lines = []
+        for h in history:
+            role = h.get("role", "user")
+            content = h.get("content", "")
+            history_lines.append(f"{role.capitalize()}: {content}")
+        history_text = "\n".join(history_lines[-6:])  # last 6 exchanges
 
-You are given ALL relevant excerpts from the document (not just the single best one).
-Use ALL of the provided context to form a complete answer. If the answer is spread
-across multiple excerpts/pages, combine them. Cite the page number(s) you used,
-e.g. "According to page 14...". If the answer isn't in the context, say so.
-Be concise but complete. Do not invent facts."""
-
-    user = f"""Context (from the document — ALL relevant excerpts):
-{context}
-
-Question: {question}
-
-Answer using the context above, with page citations."""
+    system_prompt = SYSTEM_PROMPTS.get(language, SYSTEM_PROMPTS["en"])
+    user_prompt = USER_PROMPTS.get(language, USER_PROMPTS["en"]).format(
+        context=context or "(none)",
+        history=history_text or "(none yet)",
+        question=question,
+    )
 
     print(f"\nRetrieved {len(hits)} excerpt(s) from: {', '.join(sources)}\n")
-    return chat_model.chat(
-        [{"role": "system", "content": system}, {"role": "user", "content": user}],
-    )
+
+    messages = [{"role": "system", "content": system_prompt}]
+    if history:
+        messages.extend(history)
+    messages.append({"role": "user", "content": user_prompt})
+
+    return chat_model.chat(messages, temperature=0.3)
 
 
 # --------------------------------------------------------------------------- #
@@ -132,7 +201,7 @@ def run_chatbot(
     stt: Optional[STT] = None,
     tts: Optional[TTS] = None,
 ) -> None:
-    """Run the interactive chatbot loop.
+    """Run the interactive chatbot loop with conversational memory.
 
     Args:
         config: AppConfig. Built from env if omitted.
@@ -181,34 +250,94 @@ def run_chatbot(
         rag_mod.build_index(md_path, index_dir, embedder, config.rag)
         chunks, embeddings = rag_mod.load_index(index_dir, embedder)
 
+    language = config.language.code
+
     print("=" * 60)
     print("  PDF -> Chatbot  (local models via Ollama + Whisper/TinyASR)")
     print("=" * 60)
     stt_name = stt.__class__.__name__
     tts_name = tts.__class__.__name__
     print(f"STT: {stt_name}   TTS: {tts_name}")
-    print("Ask your question aloud, or type it.")
+    print("Mode: Conversational with memory — ask anything, about the book or not.")
     print("Say 'exit', 'quit', or 'stop' to end.\n")
 
-    tts.speak("Ready. Ask me anything about the document.")
+    tts.speak("Ready. Ask me anything about the document or anything else.")
+
+    # Conversation history: list of {role, content} dicts
+    conversation_history: list[dict] = []
 
     while True:
-        q = _get_question(stt)
-        if q is None:
-            print("\n[No input — exiting.]")
-            break
-        if q.strip().lower() in {"exit", "quit", "stop", "bye", "goodbye"}:
-            tts.speak("Goodbye!")
+        # --- Get question -------------------------------------------------
+        if stt is not None and STT.is_available:
+            print(
+                "[bold cyan][V][/bold cyan] Voice   "
+                "[bold cyan][T][/bold cyan] Type   "
+                "[bold cyan][Q][/bold cyan] Quit"
+            )
+            choice = input("\nChoose (V/T/Q) [V]: ").strip().lower() or "v"
+        else:
+            choice = "t"
+
+        if choice in {"q", "quit", "exit"}:
+            if tts is not None:
+                tts.speak("Goodbye!")
+            print("[dim]Goodbye![/dim]")
             break
 
+        if choice == "v" and stt is not None:
+            question = _listen_voice(stt)
+            if not question:
+                continue
+        else:
+            try:
+                question = input("\n[You] ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\n[dim]Goodbye![/dim]")
+                break
+            if not question:
+                continue
+
+        if question.lower() in {"exit", "quit", "stop", "bye", "goodbye"}:
+            if tts is not None:
+                tts.speak("Goodbye!")
+            print("[dim]Goodbye![/dim]")
+            break
+
+        # --- Show question ------------------------------------------------
+        print(f"\n[You] {question}")
+
+        # --- Generate answer ----------------------------------------------
         try:
-            ans = answer_question(q, chunks, embeddings, embedder, chat_model, config.rag)
+            ans = answer_question(
+                question,
+                chunks,
+                embeddings,
+                embedder,
+                chat_model,
+                config.rag,
+                language=language,
+                history=conversation_history,
+            )
         except Exception as exc:  # noqa: BLE001
             print(f"\n[Error answering: {exc}]")
-            tts.speak("Sorry, I ran into an error answering that.")
+            if tts is not None:
+                tts.speak("Sorry, I ran into an error answering that.")
             continue
 
-        tts.speak(ans)
+        # --- Store in history ---------------------------------------------
+        conversation_history.append({"role": "user", "content": question})
+        conversation_history.append({"role": "assistant", "content": ans})
+
+        # Keep history bounded to last 20 exchanges
+        if len(conversation_history) > 40:
+            conversation_history = conversation_history[-40:]
+
+        # --- Show answer --------------------------------------------------
+        print(f"\n[Chatbot] {ans}")
+
+        # --- Speak answer -------------------------------------------------
+        if tts is not None:
+            tts.speak(ans)
 
 
 __all__ = ["run_chatbot", "answer_question"]
