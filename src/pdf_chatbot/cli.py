@@ -25,6 +25,11 @@ from .ui import ChatTUI
 from .web import run as run_web
 
 
+def _safe_str(s: str) -> str:
+    """Make a string safe for console output on Windows (cp1252)."""
+    return s.encode("ascii", "replace").decode("ascii")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdf-chatbot",
@@ -108,9 +113,9 @@ def main(argv=None) -> int:
         print("STT language      :", config.voice.stt_language)
         print("TTS provider      :", config.voice.tts_provider)
         print("TTS rate          :", config.voice.rate)
-        print("PDF path          :", config.paths.pdf_path)
-        print("MD path           :", config.paths.md_path)
-        print("Index dir         :", config.paths.index_dir)
+        print("PDF path          :", _safe_str(str(config.paths.pdf_path)))
+        print("MD path           :", _safe_str(str(config.paths.md_path)))
+        print("Index dir         :", _safe_str(str(config.paths.index_dir)))
         return 0
 
     if args.command == "transcribe":

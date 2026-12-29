@@ -1,5 +1,6 @@
 # Core dependencies for pdf-chatbot
 # Install with: pip install -r requirements.txt
+python-dotenv>=1.0
 requests>=2.31
 numpy>=1.24
 pymupdf>=1.23

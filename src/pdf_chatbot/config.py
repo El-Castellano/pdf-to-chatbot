@@ -11,6 +11,11 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
+
 
 def _getenv(key: str, default: Optional[str] = None) -> Optional[str]:
     return os.getenv(key, default)
