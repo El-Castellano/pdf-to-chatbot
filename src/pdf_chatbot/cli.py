@@ -20,6 +20,8 @@ from .ocr.khatkhan import KhatkhanOCR
 from .pipeline.transcribe import run as transcribe_run
 from . import rag as rag_mod
 from .pipeline.chatbot import run_chatbot
+from .stt import create_stt
+from .tts import create_tts
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -68,6 +70,11 @@ def main(argv=None) -> int:
         print("Language code     :", config.language.code)
         print("Khatkhan command  :", config.language.khatkhan_command)
         print("Khatkhan Nastaliq :", config.language.nastaliq)
+        print("STT provider      :", config.voice.stt_provider)
+        print("STT model         :", config.voice.stt_model)
+        print("STT language      :", config.voice.stt_language)
+        print("TTS provider      :", config.voice.tts_provider)
+        print("TTS rate          :", config.voice.rate)
         print("PDF path          :", config.paths.pdf_path)
         print("MD path           :", config.paths.md_path)
         print("Index dir         :", config.paths.index_dir)
@@ -111,7 +118,16 @@ def main(argv=None) -> int:
         return 0
 
     if args.command == "chat":
-        run_chatbot(config=config)
+        stt = create_stt(
+            provider=config.voice.stt_provider,
+            model_size=config.voice.stt_model,
+            language=config.voice.stt_language,
+        )
+        tts = create_tts(
+            provider=config.voice.tts_provider,
+            rate=config.voice.rate,
+        )
+        run_chatbot(config=config, stt=stt, tts=tts)
         return 0
 
     parser.print_help()

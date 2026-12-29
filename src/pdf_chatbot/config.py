@@ -120,10 +120,22 @@ class PathConfig:
 @dataclass
 class VoiceConfig:
     rate: int = 170
+    tts_provider: str = "pyttsx3"
+    stt_provider: str = "whisper"
+    stt_model: str = "small"
+    stt_language: Optional[str] = None  # None = auto-detect
+    stt_model_pack: str = "en-fa"  # TinyASR model pack (English + Persian)
 
     @classmethod
     def from_env(cls) -> "VoiceConfig":
-        return cls(rate=_getenv_int("VOICE_RATE", 170))
+        return cls(
+            rate=_getenv_int("VOICE_RATE", 170),
+            tts_provider=_getenv("TTS_PROVIDER", "pyttsx3"),
+            stt_provider=_getenv("STT_PROVIDER", "whisper"),
+            stt_model=_getenv("STT_MODEL", "small"),
+            stt_language=_getenv("STT_LANGUAGE"),
+            stt_model_pack=_getenv("STT_MODEL_PACK", "en-fa"),
+        )
 
 
 @dataclass

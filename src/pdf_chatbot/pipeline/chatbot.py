@@ -1,85 +1,23 @@
 """PDF -> Chatbot pipeline.
 
-Hear your question (voice or typed), retrieve ALL relevant excerpts from the
-RAG index (not just top-k), answer with the chat model citing pages, and speak
-the answer back via TTS.
+Hear your question (voice via local STT, or typed), retrieve ALL relevant
+excerpts from the RAG index (not just top-k), answer with the chat model
+citing pages, and speak the answer back via local TTS.
 """
 
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
-import pyttsx3
-
-from ..config import AppConfig, PathConfig, RAGConfig, VoiceConfig
+from ..config import AppConfig, RAGConfig
 from ..models.base import Embedder, ChatModel
 from ..models.factory import create_embedder, create_chat_model
 from .. import rag as rag_mod
-
-
-# --------------------------------------------------------------------------- #
-# Voice output (TTS) — always on via pyttsx3
-# --------------------------------------------------------------------------- #
-
-_tts = None
-
-
-def _get_tts() -> pyttsx3.Engine:
-    global _tts
-    if _tts is None:
-        _tts = pyttsx3.init()
-        _tts.setProperty("rate", 170)
-    return _tts
-
-
-def speak(text: str, rate: int = 170) -> None:
-    """Speak text aloud (offline TTS) and print it."""
-    print(f"\nCHATBOT: {text}")
-    try:
-        engine = _get_tts()
-        engine.setProperty("rate", rate)
-        engine.say(text)
-        engine.runAndWait()
-    except Exception as exc:  # noqa: BLE001
-        print(f"[TTS error: {exc}]")
-
-
-# --------------------------------------------------------------------------- #
-# Voice input (STT) — optional; falls back to typing
-# --------------------------------------------------------------------------- #
-
-def _listen_voice() -> Optional[str]:
-    try:
-        import speech_recognition as sr  # type: ignore
-    except ImportError:
-        return None
-
-    recognizer = sr.Recognizer()
-    try:
-        with sr.Microphone() as source:
-            print("\n[Listening... speak your question]")
-            recognizer.adjust_for_ambient_noise(source, duration=0.5)
-            audio = recognizer.listen(source, timeout=10, phrase_time_limit=20)
-        print("[Transcribing...]")
-        text = recognizer.recognize_google(audio)
-        print(f"You said: {text}")
-        return text
-    except Exception as exc:  # noqa: BLE001
-        print(f"[Voice input unavailable: {exc}]")
-        return None
-
-
-def _get_question() -> Optional[str]:
-    q = _listen_voice()
-    if q:
-        return q
-    try:
-        q = input("\nType your question (or 'exit'): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        return None
-    return q or None
+from ..stt import STT, create_stt
+from ..tts import TTS, create_tts
 
 
 # --------------------------------------------------------------------------- #
@@ -127,6 +65,63 @@ Answer using the context above, with page citations."""
 
 
 # --------------------------------------------------------------------------- #
+# Voice input via local STT
+# --------------------------------------------------------------------------- #
+
+def _listen_voice(stt: STT) -> Optional[str]:
+    """Record audio from the microphone and transcribe with the local STT."""
+    try:
+        import sounddevice as sd  # type: ignore
+        import scipy.io.wavfile as wav  # type: ignore
+    except ImportError as exc:  # noqa: BLE001
+        print(f"[Voice input requires sounddevice and scipy: {exc}]")
+        return None
+
+    sample_rate = 16000
+    duration = 20  # seconds max
+
+    print("\n[Listening... speak your question]")
+    try:
+        recording = sd.rec(
+            int(duration * sample_rate),
+            samplerate=sample_rate,
+            channels=1,
+            dtype="int16",
+        )
+        sd.wait()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Microphone error: {exc}]")
+        return None
+
+    # Save to a temporary WAV file
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        wav.write(str(tmp_path), sample_rate, recording)
+        print("[Transcribing...]")
+        text = stt.transcribe(tmp_path)
+        print(f"You said: {text}")
+        return text
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _get_question(stt: Optional[STT]) -> Optional[str]:
+    """Get a question from voice (local STT) or typed input."""
+    if stt is not None and STT.is_available:
+        # STT class available — try voice first
+        q = _listen_voice(stt)
+        if q:
+            return q
+    # Fallback: type it.
+    try:
+        q = input("\nType your question (or 'exit'): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return q or None
+
+
+# --------------------------------------------------------------------------- #
 # Main loop
 # --------------------------------------------------------------------------- #
 
@@ -134,6 +129,8 @@ def run_chatbot(
     config: Optional[AppConfig] = None,
     embedder: Optional[Embedder] = None,
     chat_model: Optional[ChatModel] = None,
+    stt: Optional[STT] = None,
+    tts: Optional[TTS] = None,
 ) -> None:
     """Run the interactive chatbot loop.
 
@@ -141,6 +138,8 @@ def run_chatbot(
         config: AppConfig. Built from env if omitted.
         embedder: Pre-built embedder. Created from config if omitted.
         chat_model: Pre-built chat model. Created from config if omitted.
+        stt: Pre-built STT instance. Created from config if omitted.
+        tts: Pre-built TTS instance. Created from config if omitted.
     """
     if config is None:
         config = AppConfig.from_env()
@@ -149,6 +148,17 @@ def run_chatbot(
         embedder = create_embedder(config=config.embedder)
     if chat_model is None:
         chat_model = create_chat_model(config=config.chat)
+    if stt is None:
+        stt = create_stt(
+            provider=config.voice.stt_provider,
+            model_size=config.voice.stt_model,
+            language=config.voice.stt_language,
+        )
+    if tts is None:
+        tts = create_tts(
+            provider=config.voice.tts_provider,
+            rate=config.voice.rate,
+        )
 
     md_path = Path(config.paths.md_path)
     index_dir = Path(config.paths.index_dir)
@@ -172,30 +182,33 @@ def run_chatbot(
         chunks, embeddings = rag_mod.load_index(index_dir, embedder)
 
     print("=" * 60)
-    print("  PDF -> Chatbot  (LFM3-Omni + RAG, local Ollama)")
+    print("  PDF -> Chatbot  (local models via Ollama + Whisper/TinyASR)")
     print("=" * 60)
+    stt_name = stt.__class__.__name__
+    tts_name = tts.__class__.__name__
+    print(f"STT: {stt_name}   TTS: {tts_name}")
     print("Ask your question aloud, or type it.")
     print("Say 'exit', 'quit', or 'stop' to end.\n")
 
-    speak("Ready. Ask me anything about the document.", rate=config.voice.rate)
+    tts.speak("Ready. Ask me anything about the document.")
 
     while True:
-        q = _get_question()
+        q = _get_question(stt)
         if q is None:
             print("\n[No input — exiting.]")
             break
         if q.strip().lower() in {"exit", "quit", "stop", "bye", "goodbye"}:
-            speak("Goodbye!", rate=config.voice.rate)
+            tts.speak("Goodbye!")
             break
 
         try:
             ans = answer_question(q, chunks, embeddings, embedder, chat_model, config.rag)
         except Exception as exc:  # noqa: BLE001
             print(f"\n[Error answering: {exc}]")
-            speak("Sorry, I ran into an error answering that.", rate=config.voice.rate)
+            tts.speak("Sorry, I ran into an error answering that.")
             continue
 
-        speak(ans, rate=config.voice.rate)
+        tts.speak(ans)
 
 
-__all__ = ["run_chatbot", "answer_question", "speak"]
+__all__ = ["run_chatbot", "answer_question"]

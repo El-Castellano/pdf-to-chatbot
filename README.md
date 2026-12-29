@@ -13,8 +13,9 @@ subclassing the base classes or using the generic HTTP clients.
 * **RAG with "all excerpts" retrieval**: instead of returning just the top-k
   chunks, the retriever returns **every chunk above a similarity threshold** so
   the chatbot can combine evidence across multiple pages.
-* **Chatbot with voice**: speak your question (or type it), get a cited answer,
-  and hear it spoken back via offline TTS (pyttsx3).
+* **Chatbot with voice**: speak your question into the microphone (local STT via
+  faster-whisper or Telegram TinyASR), get a cited answer, and hear it spoken
+  back via offline TTS (pyttsx3).
 * **Farsi / Persian support**: transcribe Persian PDFs with [khatkhan OCR](https://github.com/RezaRoustaei/khatkhan) (offline, CPU-only, handles ZWNJ and Nastaliq), then chat in Farsi with a Qwen ~2B model.
 * **Modular models**: `Embedder` and `ChatModel` are abstract base classes.
   Bring your own API by subclassing them or using `HTTPEmbedder` /
@@ -43,6 +44,13 @@ pdf-chatbot-product/
 │   ├── cli.py            # CLI entry point
 │   ├── ocr/              # OCR engines (khatkhan for Farsi)
 │   │   └── khatkhan.py   # Khatkhan OCR wrapper for Persian
+│   ├── stt/              # Speech-to-text engines (Whisper, TinyASR)
+│   │   ├── base.py       # abstract STT base class
+│   │   ├── whisper.py    # faster-whisper STT (default)
+│   │   └── tinyasr.py    # Telegram TinyASR STT
+│   ├── tts/              # Text-to-speech engines
+│   │   ├── base.py       # abstract TTS base class
+│   │   └── pyttsx3.py    # pyttsx3 TTS (default)
 │   └── __main__.py       # python -m pdf_chatbot
 ├── data/                 # put your PDF here (gitignored)
 └── tests/
@@ -162,6 +170,36 @@ numbers, and Nastaliq script (`KHATKHAN_NASTALIQ=true` in `.env`).
 | Embedder (Ollama) | `nomic-embed-text:latest` | — | Multilingual, simpler Ollama setup. |
 | Chat | `qwen3:1.7b` | 1.7B | Strong multilingual including Persian. |
 | Chat (alt) | `qwen2.5:1.5b` | 1.5B | Good multilingual support. |
+
+### Voice (STT + TTS)
+
+**Text-to-speech (TTS)** is always on via `pyttsx3` (system-native voices, fully
+offline). No setup required.
+
+**Speech-to-text (STT)** — choose one provider in `.env`:
+
+| Provider | Package | Model | Notes |
+|----------|---------|-------|-------|
+| `whisper` (default) | `faster-whisper` | `small` (recommended) | OpenAI Whisper via CTranslate2. Good Persian support with `small` or `medium`. |
+| `tinyasr` | (build from source) | `en-fa` | Telegram's open-source TinyASR engine (~30 MB, INT4 quantized). Requires building the Rust CLI from https://github.com/dkaraush/tinyasr. |
+
+Install voice dependencies:
+```bash
+pip install -r requirements-voice.txt
+```
+
+Configure `.env` for Persian voice input:
+```bash
+STT_PROVIDER=whisper
+STT_MODEL=small
+STT_LANGUAGE=fa
+TTS_PROVIDER=pyttsx3
+VOICE_RATE=170
+```
+
+Then run `pdf-chatbot chat` — speak your question into the microphone, and the
+chatbot will transcribe it locally, answer with page citations, and speak the
+answer back.
 
 ## Using your own API (modular models)
 
