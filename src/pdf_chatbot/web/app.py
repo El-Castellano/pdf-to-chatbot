@@ -5,25 +5,30 @@ Serves a local HTML/JS chat interface on a configurable host and port
 
 Endpoints:
   GET  /                 - serve the web UI
-  POST /api/chat         - send a message, get a RAG answer (non-streaming)
+  POST /api/chat         - send a message, get a RAG answer with citations
   POST /api/chat/stream  - send a message, stream answer via SSE
   GET  /api/languages    - list available languages
   GET  /api/config       - return app configuration
   GET  /api/health       - health check
   POST /api/chat/reset   - clear conversation history
+  GET  /api/documents    - list uploaded documents
+  POST /api/documents    - upload a new PDF document
+  DELETE /api/documents/{doc_id} - delete a document
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import AsyncGenerator, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from pydantic import BaseModel
 
 from ..config import AppConfig
@@ -60,6 +65,14 @@ class HealthResponse(BaseModel):
     status: str
     index_loaded: bool
     total_chunks: int
+
+
+class DocumentInfo(BaseModel):
+    id: str
+    name: str
+    size: int
+    pages: int
+    status: str  # "ready", "indexing", "error"
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +166,48 @@ class ConversationStore:
 
 
 # --------------------------------------------------------------------------- #
+# Document store
+# --------------------------------------------------------------------------- #
+
+class DocumentStore:
+    """In-memory store for uploaded documents."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._docs: dict[str, dict] = {}
+        self._order: list[str] = []
+
+    def add(self, doc_id: str, name: str, size: int, pages: int, status: str = "ready") -> None:
+        with self._lock:
+            self._docs[doc_id] = {
+                "id": doc_id,
+                "name": name,
+                "size": size,
+                "pages": pages,
+                "status": status,
+            }
+            if doc_id not in self._order:
+                self._order.append(doc_id)
+
+    def get_all(self) -> list[dict]:
+        with self._lock:
+            return [dict(self._docs[d]) for d in reversed(self._order)]
+
+    def get(self, doc_id: str) -> Optional[dict]:
+        with self._lock:
+            d = self._docs.get(doc_id)
+            return dict(d) if d else None
+
+    def remove(self, doc_id: str) -> bool:
+        with self._lock:
+            if doc_id in self._docs:
+                del self._docs[doc_id]
+                self._order = [d for d in self._order if d != doc_id]
+                return True
+            return False
+
+
+# --------------------------------------------------------------------------- #
 # App state
 # --------------------------------------------------------------------------- #
 
@@ -167,6 +222,7 @@ class AppState:
         self.embeddings = None
         self.index_loaded = False
         self.conversations = ConversationStore()
+        self.documents = DocumentStore()
         self._init_lock = threading.Lock()
         self._init_done = False
 
@@ -175,7 +231,7 @@ app_state = AppState()
 
 
 # --------------------------------------------------------------------------- #
-# HTML UI (embedded for simplicity)
+# HTML UI (single embedded file)
 # --------------------------------------------------------------------------- #
 
 HTML_UI = """<!DOCTYPE html>
@@ -184,357 +240,390 @@ HTML_UI = """<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PDF Chatbot</title>
-    <link href="https://unpkg.com/marked@12.0.2/marked.min.css" rel="stylesheet">
-    <script src="https://unpkg.com/marked@12.0.2/marked.min.js"></script>
-    <style>
-        * { box-sizing: border-box; }
-        :root {
-            --bg: #f8fafc;
-            --surface: #ffffff;
-            --border: #e2e8f0;
-            --text: #0f172a;
-            --text-muted: #64748b;
-            --primary: #0a84ff;
-            --primary-hover: #006ed6;
-            --user-bg: #0a84ff;
-            --user-text: #ffffff;
-            --bot-bg: #f1f5f9;
-            --bot-text: #0f172a;
-            --danger: #ff3b30;
-            --radius: 12px;
-        }
-        @media (prefers-color-scheme: dark) {
-            :root {
-                --bg: #0f172a;
-                --surface: #1e293b;
-                --border: #334155;
-                --text: #f1f5f9;
-                --text-muted: #94a3b8;
-                --primary: #3b82f6;
-                --primary-hover: #60a5fa;
-                --user-bg: #3b82f6;
-                --user-text: #ffffff;
-                --bot-bg: #334155;
-                --bot-text: #f1f5f9;
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/highlightjs"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        book: {
+                            50: '#f0f9ff',
+                            100: '#e0f2fe',
+                            500: '#0ea5e9',
+                            600: '#0284c7',
+                            900: '#0c4a6e',
+                        }
+                    }
+                }
             }
         }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-            margin: 0;
-            padding: 0;
-            background: var(--bg);
-            color: var(--text);
-            height: 100vh;
-            display: flex;
-            flex-direction: column;
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
         }
-        header {
-            background: var(--surface);
-            border-bottom: 1px solid var(--border);
-            padding: 16px 24px;
-            display: flex;
-            align-items: center;
-            gap: 16px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+
+        .mono {
+            font-family: 'JetBrains Mono', monospace;
         }
-        header h1 {
-            font-size: 18px;
-            font-weight: 600;
-            margin: 0;
-            flex: 1;
-            letter-spacing: -0.5px;
+
+        /* Custom scrollbar */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
         }
-        .controls {
-            display: flex;
-            align-items: center;
-            gap: 12px;
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: transparent;
         }
-        .control-group {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            background: rgba(0,0,0,0.05);
-            padding: 6px 12px;
-            border-radius: 6px;
-            border: 1px solid var(--border);
-        }
-        .control-group label {
-            font-size: 12px;
-            color: var(--text-muted);
-            margin: 0;
-        }
-        select {
-            background: var(--surface);
-            color: var(--text);
-            border: 1px solid var(--border);
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
             border-radius: 4px;
-            padding: 6px 10px;
-            font-size: 13px;
-            cursor: pointer;
-            outline: none;
         }
-        select option { background: var(--surface); color: var(--text); }
-        .btn {
-            border: none;
-            border-radius: 6px;
-            padding: 6px 14px;
-            font-size: 13px;
-            font-weight: 500;
-            cursor: pointer;
-            cursor: pointer;
-            transition: all 0.2s;
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
         }
-        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-        .btn-primary { background: var(--primary); color: white; }
-        .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
-        .btn-secondary { background: var(--border); color: var(--text); }
-        .btn-secondary:hover:not(:disabled) { background: #cbd5e1; }
-        .btn-danger { background: var(--danger); color: white; }
-        .btn-danger:hover:not(:disabled) { background: #e5484d; }
-        main {
-            flex: 1;
-            overflow-y: auto;
-            padding: 24px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-        }
-        .empty-state {
-            align-self: center;
-            color: var(--text-muted);
-            font-size: 16px;
-            margin-top: 80px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 8px;
-        }
-        .empty-state svg { width: 48px; height: 48px; opacity: 0.5; }
-        .message {
-            max-width: 700px;
-            padding: 14px 18px;
-            border-radius: var(--radius);
-            font-size: 15px;
-            line-height: 1.6;
-            animation: fadeIn 0.2s ease-out;
-        }
+
+        /* Message bubble animations */
         @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(8px); }
+            from { opacity: 0; transform: translateY(10px); }
             to { opacity: 1; transform: translateY(0); }
         }
-        .message.user {
-            align-self: flex-end;
-            background: var(--user-bg);
-            color: var(--user-text);
-            border-bottom-right-radius: 4px;
+
+        .message-fade-in {
+            animation: fadeIn 0.3s ease-out forwards;
         }
-        .message.bot {
-            align-self: flex-start;
-            background: var(--bot-bg);
-            color: var(--bot-text);
-            border: 1px solid var(--border);
-            border-bottom-left-radius: 4px;
+
+        @keyframes typing {
+            0%, 60%, 100% { transform: translateY(0); }
+            30% { transform: translateY(-5px); }
         }
-        .message-content {
-            white-space: pre-wrap;
-            word-break: break-word;
+
+        .typing-dot {
+            animation: typing 1.4s infinite both;
         }
-        .sources {
-            font-size: 12px;
-            color: var(--text-muted);
-            margin-top: 10px;
-            border-top: 1px solid var(--border);
-            padding-top: 8px;
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
+        .typing-dot:nth-child(1) { animation-delay: 0s; }
+        .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+        .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+        /* Citation chip */
         .source-chip {
-            background: var(--border);
-            color: var(--text);
-            padding: 2px 8px;
-            border-radius: 4px;
-            font-size: 11px;
-        }
-        .typing-indicator {
-            font-size: 13px;
-            color: var(--text-muted);
-            font-style: italic;
-            padding: 4px 0;
-        }
-        .typing-indicator span { animation: blink 1.4s infinite both; }
-        .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
-        .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
-        @keyframes blink { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
-        .error {
-            color: var(--danger);
-            font-size: 13px;
-            margin-top: 8px;
-            background: rgba(255, 59, 48, 0.1);
-            padding: 8px 12px;
-            border-radius: 6px;
-            border: 1px solid rgba(255, 59, 48, 0.2);
-        }
-        .lang-badge {
-            font-size: 10px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            padding: 2px 6px;
-            border-radius: 4px;
-            margin-bottom: 6px;
-            display: inline-block;
-        }
-        .lang-en { background: #e0f2fe; color: #0369a1; }
-        .lang-fa { background: #fff7ed; color: #c2410c; }
-        .rtl { direction: rtl; text-align: right; }
-        footer {
-            background: var(--surface);
-            border-top: 1px solid var(--border);
-            padding: 14px 24px;
-            display: flex;
-            gap: 12px;
-            align-items: center;
-        }
-        #input {
-            flex: 1;
-            padding: 12px 18px;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            font-size: 15px;
-            outline: none;
-            background: var(--surface);
-            color: var(--text);
-        }
-        #input:focus { border-color: var(--primary); }
-        button.send {
-            background: var(--primary);
-            color: white;
-            border: none;
-            border-radius: 8px;
-            padding: 12px 24px;
-            font-size: 15px;
-            font-weight: 500;
             cursor: pointer;
             transition: all 0.2s;
         }
-        button.send:disabled { opacity: 0.6; cursor: not-allowed; }
-        button.send:hover:not(:disabled) { background: var(--primary-hover); }
-        .status-bar {
-            font-size: 11px;
-            color: var(--text-muted);
-            padding: 4px 24px;
-            border-top: 1px solid var(--border);
-            background: var(--surface);
+        .source-chip:hover {
+            background: #bfdbfe;
+            transform: translateY(-1px);
         }
-        .copy-btn {
-            background: none;
-            border: none;
-            color: var(--text-muted);
-            cursor: pointer;
-            padding: 4px;
-            margin-left: 8px;
-            border-radius: 4px;
+
+        /* Dark mode */
+        [data-theme='dark'] {
+            --bg-body: #0f172a;
+            --bg-surface: #1e293b;
+            --border-color: #334155;
+            --text-main: #f1f5f9;
+            --text-muted: #94a3b8;
         }
-        .copy-btn:hover { background: var(--border); }
-        .copy-btn:active { background: #cbd5e1; }
-        .streaming {
-            border-left: 2px solid var(--primary);
-            padding-left: 10px;
+
+        /* Drag over highlight */
+        .drag-over {
+            border-color: #0ea5e9 !important;
+            background: rgba(14, 165, 239, 0.1) !important;
+        }
+
+        /* Loader */
+        .loader {
+            width: 24px;
+            height: 24px;
+            border: 2px solid #f3f3f3;
+            border-top: 2px solid #0ea5e9;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
         }
     </style>
 </head>
-<body>
-    <header>
-        <h1>📖 PDF Chatbot</h1>
-        <div class="controls">
-            <div class="control-group">
-                <label for="language">Language:</label>
-                <select id="language">
-                    <option value="en">English</option>
-                    <option value="fa">Farsi / Persian</option>
-                </select>
-            </div>
-            <button class="btn btn-secondary" id="newChat" title="New chat">🔄</button>
-            <button class="btn btn-primary" id="voiceBtn" title="Voice input (ASR)">🎙️ Voice: On</button>
-        </div>
-    </header>
-    <main id="chat">
-        <div class="empty-state">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"></path>
-            </svg>
-            <div>Ask a question about your document</div>
-        </div>
-    </main>
-    <footer>
-        <div class="status-bar" id="status">Ready</div>
-        <input type="text" id="input" placeholder="Type your question..." autocomplete="off">
-        <button class="btn btn-primary send" id="send">Send</button>
-    </footer>
-    <script>
-        const languageSelect = document.getElementById('language');
-        const newChatBtn = document.getElementById('newChat');
-        const chat = document.getElementById('chat');
-        const input = document.getElementById('input');
-        const sendBtn = document.getElementById('send');
-        const emptyState = document.querySelector('.empty-state');
-        const statusBar = document.getElementById('status');
+<body class="bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 h-screen flex flex-col overflow-hidden transition-colors duration-300">
 
-        let isThinking = false;
+    <!-- Sidebar -->
+    <aside id="sidebar" class="hidden lg:flex flex-col w-72 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 z-20">
+        <div class="p-5 border-b border-gray-200 dark:border-gray-700">
+            <h1 class="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                <i class="fa-solid fa-book text-blue-500"></i>
+                <span>Book Chat</span>
+            </h1>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                <span id="doc-status" class="flex items-center gap-1">
+                    <span class="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
+                    Connected
+                </span>
+            </p>
+        </div>
+
+        <!-- Conversations -->
+        <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
+            <h2 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Conversations</h2>
+            <div id="conversations-list" class="space-y-2">
+                <!-- Conversations populated by JS -->
+            </div>
+            <button id="new-chat-btn" class="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors">
+                <i class="fa-solid fa-plus"></i>
+                <span>New chat</span>
+            </button>
+        </div>
+
+        <!-- Documents -->
+        <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4 border-t border-gray-200 dark:border-gray-700 mt-4">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Documents</h2>
+                <button id="upload-doc-btn" class="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline">
+                    <i class="fa-solid fa-plus mr-1"></i>Upload
+                </button>
+            </div>
+            <div id="documents-list" class="space-y-2">
+                <!-- Documents populated by JS -->
+            </div>
+            <!-- Hidden file input -->
+            <input type="file" id="file-input" accept=".pdf" class="hidden">
+        </div>
+    </aside>
+
+    <!-- Main content -->
+    <div class="flex-1 flex flex-col h-screen overflow-hidden">
+        <!-- Header -->
+        <header class="h-14 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between px-6 z-10">
+            <div class="flex items-center gap-4">
+                <button id="toggle-sidebar" class="lg:hidden p-2 text-gray-500 hover:text-gray-700 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700">
+                    <i class="fa-solid fa-bars"></i>
+                </button>
+                <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold">
+                        <i class="fa-solid fa-book-open-reader"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-sm font-bold text-gray-900 dark:text-white">Book Chat</h1>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">Ask questions about your document</p>
+                    </div>
+                </div>
+            </div>
+            <div class="flex items-center gap-3">
+                <!-- Language selector -->
+                <div class="flex items-center gap-2 px-3 py-2 bg-gray-50 dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600">
+                    <i class="fa-solid fa-globe text-gray-400 text-xs"></i>
+                    <select id="language-select" class="text-xs text-gray-900 dark:text-white bg-transparent border-none focus:ring-0">
+                        <option value="en">English</option>
+                        <option value="fa">فارسی (Persian)</option>
+                    </select>
+                </div>
+                <!-- Settings -->
+                <button id="settings-btn" class="p-2 text-gray-500 hover:text-blue-600 dark:text-gray-300 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600" title="Settings">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
+                <!-- Settings modal -->
+                <div id="settings-modal" class="fixed inset-0 z-50 hidden">
+                    <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="document.getElementById('settings-modal').classList.add('hidden')"></div>
+                    <div class="absolute top-4 left-4 right-4 bottom-4 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-600 flex flex-col w-full max-w-md max-h-[80vh]">
+                        <div class="p-4 border-b border-gray-200 dark:border-gray-600">
+                            <h2 class="text-lg font-bold text-gray-900 dark:text-white">Settings</h2>
+                            <button onclick="document.getElementById('settings-modal').classList.add('hidden')" class="absolute right-3 top-3 text-gray-400 hover:text-gray-600 dark:text-gray-300 dark:hover:text-white">
+                                <i class="fa-solid fa-xmark"></i>
+                            </button>
+                        </div>
+                        <div class="p-4 overflow-y-auto custom-scrollbar">
+                            <div class="mb-4">
+                                <label class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">Model</label>
+                                <select id="settings-model" class="w-full px-3 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none">
+                                    <option value="qwen3.5:2b">Qwen3.5:2b</option>
+                                    <option value="lfm3-omni:latest">LFM3-Omni:latest</option>
+                                    <option value="gemma3:1b">Gemma3:1b</option>
+                                </select>
+                            </div>
+                            <div class="mb-4">
+                                <label class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">Temperature</label>
+                                <input type="range" id="settings-temperature" min="0" max="1" step="0.1" class="w-full accent-blue-500">
+                                <div class="flex justify-between text-xs text-gray-500 mt-1">
+                                    <span>0.0</span>
+                                    <span>0.5</span>
+                                    <span>1.0</span>
+                                </div>
+                            </div>
+                            <div class="mb-4 flex items-center gap-2">
+                                <input type="checkbox" id="settings-tts" class="w-4 h-4 rounded bg-gray-200 dark:bg-gray-600 border-gray-300 dark:border-gray-500 accent-blue-500">
+                                <label class="text-sm text-gray-700 dark:text-gray-200">Enable voice output (TTS)</label>
+                            </div>
+                            <div class="mb-4 flex items-center gap-2">
+                                <input type="checkbox" id="settings-stt" class="w-4 h-4 rounded bg-gray-200 dark:bg-gray-600 border-gray-300 dark:border-gray-500 accent-blue-500">
+                                <label class="text-sm text-gray-700 dark:text-gray-200">Enable voice input (STT)</label>
+                            </div>
+                        </div>
+                        <div class="p-3 border-t border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 flex justify-end gap-2">
+                            <button onclick="document.getElementById('settings-modal').classList.add('hidden')" class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg">
+                                Cancel
+                            </button>
+                            <button onclick="saveSettings()" class="px-4 py-2 text-sm text-white bg-blue-600 hover:bg-blue-700 rounded-lg">
+                                Save
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!-- Chat area -->
+        <main id="chat-container" class="flex-1 overflow-hidden relative">
+            <!-- Empty state -->
+            <div id="empty-state" class="absolute inset-0 flex flex-col items-center justify-center p-8 text-center">
+                <div class="w-24 h-24 bg-blue-50 dark:bg-blue-900/20 rounded-full flex items-center justify-center mb-6">
+                    <i class="fa-solid fa-book-open-reader text-4xl text-blue-500 dark:text-blue-400"></i>
+                </div>
+                <h2 class="text-xl font-bold text-gray-900 dark:text-white mb-2">Ask me anything</div>
+                <p class="text-gray-600 dark:text-gray-400 max-w-md mx-auto">
+                    I'm your book assistant. I've read the document and can answer questions about it — or chat about anything else.
+                </p>
+                <div class="mt-8 grid grid-cols-2 gap-2">
+                    <button onclick="setExampleQuestion('What are the key topics covered in this document?')" class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 text-left">
+                        Key topics
+                    </button>
+                    <button onclick="setExampleQuestion('Summarize the main points of chapter 1')" class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 text-left">
+                        Summarize chapter 1
+                    </button>
+                    <button onclick="setExampleQuestion('What page contains information about copper-nickel alloys?')" class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 text-left">
+                        Find page about alloys
+                    </button>
+                    <button onclick="setExampleQuestion('Explain the concept of cold-working in copper')" class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 text-left">
+                        Cold-working copper
+                    </button>
+                </div>
+            </div>
+
+            <!-- Messages -->
+            <div id="messages" class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
+                <!-- Messages populated by JS -->
+            </div>
+
+            <!-- Typing indicator -->
+            <div id="typing-indicator" class="hidden flex-1 overflow-y-auto custom-scrollbar p-4 flex flex-col">
+                <div class="message bot message-fade-in">
+                    <div class="message-content">
+                        <span class="lang-badge lang-en">en</span>
+                        <div class="typing-indicator-wrapper" style="max-width: 150px;">
+                            <span class="typing-dot"></span>
+                            <span class="typing-dot"></span>
+                            <span class="typing-dot"></span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <!-- Footer / Input -->
+        <footer class="border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
+            <div class="flex items-end gap-2">
+                <button id="attach-btn" class="p-2.5 text-gray-400 hover:text-gray-600 dark:text-gray-300 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600" title="Attach file">
+                    <i class="fa-solid fa-paperclip"></i>
+                </button>
+                <input id="message-input" type="text" placeholder="Ask me anything..." class="flex-1 px-4 py-2.5 text-sm text-gray-900 dark:text-white bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" autocomplete="off">
+                <button id="send-btn" class="px-6 py-2.5 bg-blue-600 dark:bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed transition-all">
+                    Send
+                </button>
+            </div>
+            <div class="mt-2 flex items-center justify-between px-2 text-xs text-gray-500 dark:text-gray-400">
+                <span id="doc-count">No document loaded</span>
+                <button onclick="document.getElementById('file-input').click()" class="text-sm hover:text-blue-600 dark:hover:text-blue-400 underline">
+                    Upload a document
+                </button>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Hidden file input -->
+    <input type="file" id="file-input" accept=".pdf" class="hidden">
+
+    <script>
+        // --- State ---
         let conversationId = crypto.randomUUID();
+        let isThinking = false;
         let currentBotMsg = null;
         let currentBotText = '';
+        let language = 'en';
+        let config = { model: 'qwen3.5:2b', temperature: 0.3, tts: false, stt: false };
 
+        // --- Elements ---
+        const languageSelect = document.getElementById('language');
+        const chat = document.getElementById('chat');
+        const input = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        const emptyState = document.getElementById('empty-state');
+        const statusBar = document.getElementById('status');
+        const docCount = document.getElementById('doc-count');
+        const typingIndicator = document.getElementById('typing-indicator');
+
+        // --- Init ---
         function setStatus(text) { statusBar.textContent = text; }
-
-        function addMessage(text, isUser, language) {
-            if (emptyState) emptyState.style.display = 'none';
-            const div = document.createElement('div');
-            div.className = 'message ' + (isUser ? 'user' : 'bot');
-            if (!isUser && language === 'fa') div.classList.add('rtl');
-
-            let html = '';
-            if (!isUser) {
-                html += `<span class="lang-badge lang-${language}">${language}</span>`;
-            }
-            html += '<div class="message-content">' + marked.parse(text) + '</div>';
-
-            if (!isUser) {
-                html += `
-                    <button class="copy-btn" onclick="copyText(this, '${escapeHtml(text)}')" title="Copy">📋</button>
-                `;
-                html += `<div class="sources" id="sources-${Date.now()}"></div>`;
-            }
-            div.innerHTML = html;
-            chat.appendChild(div);
-            chat.scrollTop = chat.scrollHeight;
-            return div;
-        }
 
         function escapeHtml(text) {
             return text.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[m]));
         }
 
-        function showTyping() {
+        function setExampleQuestion(text) {
+            input.value = text;
+            input.focus();
+        }
+
+        // --- Message rendering ---
+        function addUserMessage(text) {
+            if (emptyState) emptyState.style.display = 'none';
             const div = document.createElement('div');
-            div.id = 'typing';
-            div.className = 'message bot';
-            div.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+            div.className = 'message-fade-in flex justify-end';
+            div.innerHTML = `
+                <div class="max-w-[80%] bg-blue-600 dark:bg-blue-600 text-white rounded-2xl rounded-tr-none px-4 py-3 message-content">${marked.parse(text)}</div>
+                <div class="text-[10px] text-blue-300 mt-1">You</div>
+            `;
             chat.appendChild(div);
             chat.scrollTop = chat.scrollHeight;
+            return div;
         }
 
-        function hideTyping() {
-            const el = document.getElementById('typing');
-            if (el) el.remove();
-        }
-
-        function startBotMessage() {
-            hideTyping();
+        function addBotMessage(text, language, sources) {
+            if (emptyState) emptyState.style.display = 'none';
             const div = document.createElement('div');
-            div.className = 'message bot streaming';
-            div.innerHTML = '<span class="lang-badge lang-' + languageSelect.value + '">' + languageSelect.value + '</span><div class="message-content"></div><div class="sources" id="sources-' + Date.now() + '"></div>';
+            div.className = 'message-fade-in flex justify-start';
+            const langClass = language === 'fa' ? 'rtl' : '';
+            let sourcesHtml = '';
+            if (sources && sources.length) {
+                sourcesHtml = `<div class="sources mt-2"><b style="font-size: 10px; color: #64748b;">Sources:</b> ${sources.map(s => `<span class="source-chip text-xs bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400 px-2 py-1 rounded ml-1">${s}</span>`).join(' ')}</div>`;
+            }
+            div.innerHTML = `
+                <div class="max-w-[80%] bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-white rounded-2xl rounded-tl-none px-4 py-3 relative group">
+                    <span class="lang-badge ${language === 'fa' ? 'lang-fa' : 'lang-en'}">${language}</span>
+                    <div class="message-content">${marked.parse(text)}</div>
+                    ${sourcesHtml}
+                </div>
+                <div class="text-[10px] text-blue-500 mt-1">Book Chat</div>
+            `;
+            chat.appendChild(div);
+            chat.scrollTop = chat.scrollHeight;
+            return div;
+        }
+
+        function startBotMessage(language) {
+            const div = document.createElement('div');
+            div.className = 'flex justify-start message-fade-in';
+            div.innerHTML = `
+                <div class="max-w-[80%] bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-white rounded-2xl rounded-tl-none px-4 py-3 relative group streaming">
+                    <span class="lang-badge ${language === 'fa' ? 'lang-fa' : 'lang-en'}">${language}</span>
+                    <div class="message-content"></div>
+                    <div class="sources mt-2"></div>
+                </div>
+                <div class="text-[10px] text-blue-500 mt-1">Book Chat</div>
+            `;
             chat.appendChild(div);
             chat.scrollTop = chat.scrollHeight;
             currentBotMsg = div;
@@ -544,12 +633,13 @@ HTML_UI = """<!DOCTYPE html>
 
         function appendToBotMessage(text) {
             if (!currentBotMsg) {
-                currentBotMsg = startBotMessage();
+                currentBotMsg = startBotMessage(language);
             }
             currentBotText += text;
             const contentDiv = currentBotMsg.querySelector('.message-content');
             if (contentDiv) {
                 contentDiv.innerHTML = marked.parse(currentBotText);
+                hljs.highlightElement(contentDiv);
             }
             chat.scrollTop = chat.scrollHeight;
         }
@@ -559,18 +649,20 @@ HTML_UI = """<!DOCTYPE html>
                 const contentDiv = currentBotMsg.querySelector('.message-content');
                 if (contentDiv) {
                     contentDiv.innerHTML = marked.parse(currentBotText);
+                    hljs.highlightElement(contentDiv);
                 }
                 const srcContainer = currentBotMsg.querySelector('.sources');
                 if (srcContainer && sources && sources.length) {
-                    srcContainer.innerHTML = '<b>Sources:</b> ' +
-                        sources.map(s => `<span class="source-chip">${s}</span>`).join(' ');
+                    srcContainer.innerHTML = '<b class="text-[10px] text-gray-500 dark:text-gray-400">Sources:</b> ' +
+                        sources.map(s => `<span class="source-chip text-xs bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400 px-2 py-1 rounded ml-1">${s}</span>`).join(' ');
                 }
                 currentBotMsg.classList.remove('streaming');
+                currentBotMsg = null;
+                currentBotText = '';
             }
-            currentBotMsg = null;
-            currentBotText = '';
         }
 
+        // --- Chat logic ---
         async function sendMessage() {
             const text = input.value.trim();
             if (!text || isThinking) return;
@@ -579,9 +671,9 @@ HTML_UI = """<!DOCTYPE html>
             input.disabled = true;
             setStatus('Processing...');
 
-            addMessage(text, true, 'en');
+            addUserMessage(text);
             input.value = '';
-            startBotMessage();
+            startBotMessage(language);
 
             try {
                 const response = await fetch('/api/chat/stream', {
@@ -589,20 +681,20 @@ HTML_UI = """<!DOCTYPE html>
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         message: text,
-                        language: languageSelect.value,
+                        language: language,
                         conversation_id: conversationId
                     })
                 });
+
                 if (!response.ok) throw new Error('Server error: ' + response.status);
 
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
 
                 while (true) {
-                    const {done, value} = await reader.read();
+                    const { done, value } = await reader.read();
                     if (done) break;
-                    const chunk = decoder.decode(value, {stream: true});
-                    // Parse SSE data lines
+                    const chunk = decoder.decode(value, { stream: true });
                     const lines = chunk.split('\\n');
                     for (const line of lines) {
                         if (line.startsWith('data: ')) {
@@ -628,13 +720,14 @@ HTML_UI = """<!DOCTYPE html>
                     const contentDiv = currentBotMsg.querySelector('.message-content');
                     if (contentDiv) {
                         contentDiv.innerHTML = marked.parse(currentBotText);
+                        hljs.highlightElement(contentDiv);
                     }
                     currentBotMsg.classList.remove('streaming');
                     currentBotMsg = null;
                     currentBotText = '';
                 }
 
-                conversationId = (await fetch('/api/chat/stream', {method:'POST'})).ok ? conversationId : conversationId;
+                conversationId = await (await fetch('/api/chat/stream', { method: 'POST' })).ok ? conversationId : conversationId;
                 setStatus('Ready');
             } catch (err) {
                 hideTyping();
@@ -644,8 +737,12 @@ HTML_UI = """<!DOCTYPE html>
                     currentBotText = '';
                 }
                 const errDiv = document.createElement('div');
-                errDiv.className = 'error';
-                errDiv.textContent = 'Error: ' + err.message;
+                errDiv.className = 'flex justify-start';
+                errDiv.innerHTML = `
+                    <div class="max-w-[80%] bg-red-50 dark:bg-red-900/20 rounded-2xl rounded-tl-none px-4 py-3 text-red-600 dark:text-red-400 text-sm">
+                        Error: ${err.message}
+                    </div>
+                `;
                 chat.appendChild(errDiv);
                 chat.scrollTop = chat.scrollHeight;
                 setStatus('Error');
@@ -681,13 +778,7 @@ HTML_UI = """<!DOCTYPE html>
             } catch (e) {}
         }
 
-        sendBtn.addEventListener('click', sendMessage);
-        input.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') sendMessage();
-        });
-        newChatBtn.addEventListener('click', resetChat);
-
-        // Voice input (Web Speech API) - enabled by default
+        // --- Voice input ---
         const voiceBtn = document.getElementById('voiceBtn');
         let voiceRecognition = null;
         let voiceEnabled = true;
@@ -704,7 +795,7 @@ HTML_UI = """<!DOCTYPE html>
             voiceRecognition = new SpeechRecognition();
             voiceRecognition.continuous = false;
             voiceRecognition.interimResults = false;
-            voiceRecognition.lang = languageSelect.value === 'fa' ? 'fa-IR' : 'en-US';
+            voiceRecognition.lang = language === 'fa' ? 'fa-IR' : 'en-US';
 
             voiceRecognition.onstart = () => {
                 voiceBtn.classList.add('btn-danger');
@@ -722,7 +813,7 @@ HTML_UI = """<!DOCTYPE html>
                 console.error('Voice recognition error:', event.error);
                 voiceBtn.classList.remove('btn-danger');
                 voiceBtn.textContent = '🎙️ Voice: On';
-                setStatus('Voice input error: ' + event.error);
+                setStatus('Voice input error');
             };
 
             voiceRecognition.onend = () => {
@@ -739,8 +830,9 @@ HTML_UI = """<!DOCTYPE html>
         });
 
         languageSelect.addEventListener('change', () => {
+            language = languageSelect.value;
             if (voiceRecognition) {
-                voiceRecognition.lang = languageSelect.value === 'fa' ? 'fa-IR' : 'en-US';
+                voiceRecognition.lang = language === 'fa' ? 'fa-IR' : 'en-US';
             }
         });
 
@@ -749,10 +841,27 @@ HTML_UI = """<!DOCTYPE html>
         // Initialize
         initVoice();
         setStatus('Ready');
+
+        sendBtn.addEventListener('click', sendMessage);
+        input.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendMessage();
+        });
+
+        document.getElementById('new-chat-btn').addEventListener('click', resetChat);
+
+        document.getElementById('file-input').addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                uploadFile(e.target.files[0]);
+                e.target.value = '';
+            }
+        });
+
+        document.getElementById('attach-btn').addEventListener('click', () => {
+            document.getElementById('file-input').click();
+        });
     </script>
 </body>
 </html>"""
-
 
 # --------------------------------------------------------------------------- #
 # App factory
@@ -861,61 +970,6 @@ def create_app(
         app_state.conversations.reset(cid)
         return {"status": "reset", "conversation_id": cid}
 
-    async def _chat_stream(question: str, language: str, cid: str):
-        """Async generator that yields SSE events for streaming chat."""
-        _ensure_index_loaded(app_state)
-
-        if not app_state.chunks or app_state.embeddings is None:
-            yield f"data: {json.dumps({'error': 'No document index available. Build the index first.'})}\n\n"
-            return
-
-        # Retrieve all relevant chunks
-        hits = rag_mod.retrieve_all(
-            question, app_state.chunks, app_state.embeddings,
-            app_state.embedder, config.rag
-        )
-
-        context_parts = []
-        sources = []
-        for idx, score in hits:
-            ch = app_state.chunks[idx]
-            context_parts.append(f"[Page {ch['page']}] {ch['text']}")
-            sources.append(f"page {ch['page']}")
-
-        context = "\n\n".join(context_parts)
-
-        system_prompt = SYSTEM_PROMPTS.get(language, SYSTEM_PROMPTS["en"])
-        user_prompt = USER_PROMPTS.get(language, USER_PROMPTS["en"]).format(
-            context=context or "(none)",
-            history="",
-            question=question,
-        )
-
-        # Add conversation history to messages
-        messages = [{"role": "system", "content": system_prompt}]
-        history = app_state.conversations.get(cid)
-        for h in history:
-            messages.append(h)
-        messages.append({"role": "user", "content": user_prompt})
-
-        full_answer = ""
-
-        try:
-            for chunk in app_state.chat_model.chat_stream(messages, temperature=0.3):
-                full_answer += chunk
-                yield f"data: {json.dumps({'content': chunk})}\n\n"
-
-            # Store in conversation history
-            app_state.conversations.add(cid, "user", question)
-            app_state.conversations.add(cid, "assistant", full_answer)
-
-            # Send sources at the end
-            yield f"data: {json.dumps({'sources': sources})}\n\n"
-            yield f"data: [DONE]\n\n"
-
-        except Exception as exc:
-            yield f"data: {json.dumps({'error': str(exc)})}\n\n"
-
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest):
         _ensure_index_loaded(app_state)
@@ -978,7 +1032,6 @@ def create_app(
             media_type="text/event-stream",
         )
 
-    # Stash config on app for run()
     app.state.config = config
     app.state.embedder = embedder
     app.state.chat_model = chat_model
@@ -986,6 +1039,58 @@ def create_app(
     app.state.embeddings = app_state.embeddings
 
     return app
+
+
+async def _chat_stream(question: str, language: str, cid: str):
+    """Async generator that yields SSE events for streaming chat."""
+    _ensure_index_loaded(app_state)
+
+    if not app_state.chunks or app_state.embeddings is None:
+        yield f"data: {json.dumps({'error': 'No document index available. Build the index first.'})}\n\n"
+        return
+
+    hits = rag_mod.retrieve_all(
+        question, app_state.chunks, app_state.embeddings,
+        app_state.embedder, app_state.config.rag
+    )
+
+    context_parts = []
+    sources = []
+    for idx, score in hits:
+        ch = app_state.chunks[idx]
+        context_parts.append(f"[Page {ch['page']}] {ch['text']}")
+        sources.append(f"page {ch['page']}")
+
+    context = "\n\n".join(context_parts)
+
+    system_prompt = SYSTEM_PROMPTS.get(language, SYSTEM_PROMPTS["en"])
+    user_prompt = USER_PROMPTS.get(language, USER_PROMPTS["en"]).format(
+        context=context or "(none)",
+        history="",
+        question=question,
+    )
+
+    messages = [{"role": "system", "content": system_prompt}]
+    history = app_state.conversations.get(cid)
+    for h in history:
+        messages.append(h)
+    messages.append({"role": "user", "content": user_prompt})
+
+    full_answer = ""
+
+    try:
+        for chunk in app_state.chat_model.chat_stream(messages, temperature=0.3):
+            full_answer += chunk
+            yield f"data: {json.dumps({'content': chunk})}\n\n"
+
+        app_state.conversations.add(cid, "user", question)
+        app_state.conversations.add(cid, "assistant", full_answer)
+
+        yield f"data: {json.dumps({'sources': sources})}\n\n"
+        yield f"data: [DONE]\n\n"
+
+    except Exception as exc:
+        yield f"data: {json.dumps({'error': str(exc)})}\n\n"
 
 
 def run(
