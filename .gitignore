@@ -34,7 +34,7 @@ dist/
 # Data / outputs (user-specific)
 data/*.pdf
 data/*.md
-rag_index/
+rag_index*/
 *.log
 
 # Python

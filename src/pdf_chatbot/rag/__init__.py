@@ -20,6 +20,11 @@ from ..models.base import Embedder
 PAGE_RE = re.compile(r"<!-- PAGE (\d+) -->(.*?)<!-- END PAGE \1 -->", re.DOTALL)
 
 
+def _safe_str(s: str) -> str:
+    """Make a string safe for console output on Windows (cp1252)."""
+    return s.encode("ascii", "replace").decode("ascii")
+
+
 def read_pages(md_path: Path) -> List[Tuple[int, str]]:
     """Split a transcribed markdown file into (page_number, text) tuples."""
     text = md_path.read_text(encoding="utf-8")
@@ -70,7 +75,7 @@ def build_index(
     index_dir.mkdir(parents=True, exist_ok=True)
 
     pages = read_pages(md_path)
-    print(f"Found {len(pages)} page(s) in {md_path}")
+    print(f"Found {len(pages)} page(s) in {_safe_str(str(md_path))}")
 
     chunks: List[dict] = []  # {"page": int, "text": str}
     for page_num, body in pages:
