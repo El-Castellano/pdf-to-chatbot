@@ -1,13 +1,15 @@
 """FastAPI web UI for pdf-chatbot.
 
 Serves a local HTML/JS chat interface on a configurable host and port
-(default: http://localhost:92048).
+(default: http://localhost:48092).
 
 Endpoints:
   GET  /                 - serve the web UI
   POST /api/chat         - send a message, get a RAG answer with citations
   GET  /api/languages    - list available languages
   GET  /api/config       - return app configuration
+  GET  /api/health       - health check
+  POST /api/chat/reset   - clear conversation history
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -34,12 +37,14 @@ from .. import rag as rag_mod
 class ChatRequest(BaseModel):
     message: str
     language: str = "en"
+    conversation_id: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
     answer: str
     sources: list[str]
     language: str
+    conversation_id: str
 
 
 class ConfigResponse(BaseModel):
@@ -50,8 +55,106 @@ class ConfigResponse(BaseModel):
     tts_provider: str
 
 
+class HealthResponse(BaseModel):
+    status: str
+    index_loaded: bool
+    total_chunks: int
+
+
 # --------------------------------------------------------------------------- #
-# HTML UI (single file, embedded for simplicity)
+# Language-specific system prompts
+# --------------------------------------------------------------------------- #
+
+SYSTEM_PROMPTS = {
+    "en": """You are a helpful assistant answering questions about a book chapter.
+
+You are given ALL relevant excerpts from the document (not just the single best one).
+Use ALL of the provided context to form a complete answer. If the answer is spread
+across multiple excerpts/pages, combine them. Cite the page number(s) you used,
+e.g. "According to page 14...". If the answer isn't in the context, say so.
+Be concise but complete. Do not invent facts.""",
+
+    "fa": """شما یک Helpful transcriber هستید. وظیفه شما پاسخ به سوالات درباره یک فصل کتاب است.
+
+شما برای پاسخ گرفتن به همه مقاطع مرتبط از سند دسترسی دارید (نه فقط بهترین یک مقطع).
+از همه مقاطع ارائه شده برای پاسخ کامل استفاده کنید. اگر پاسخ در چند مقطع و صفحه scattered است، آن‌ها را ترکیب کنید.
+شماره صفحاتی که استفاده کردید را mention کنید، مثلاً "در صفحه ۱۴...". اگر پاسخ در متن نیست، بگویید که در متن نیست.
+مختصر و کامل پاسخ دهید. حدس نزنید و محتوایی ایجاد نکنید.""",
+}
+
+USER_PROMPTS = {
+    "en": """Context (from the document — ALL relevant excerpts):
+{context}
+
+Question: {question}
+
+Answer using the context above, with page citations.""",
+
+    "fa": """متن سند (همه مقاطع مرتبط):
+{context}
+
+سوال: {question}
+
+با استفاده از متن بالا پاسخ دهید و شماره صفحات را mention کنید.""",
+}
+
+
+# --------------------------------------------------------------------------- #
+# In-memory conversation store (per conversation_id)
+# --------------------------------------------------------------------------- #
+
+class ConversationStore:
+    """Thread-safe in-memory store for conversation history."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._conversations: dict[str, list[dict]] = {}
+
+    def get(self, conversation_id: str) -> list[dict]:
+        with self._lock:
+            return list(self._conversations.get(conversation_id, []))
+
+    def add(self, conversation_id: str, role: str, content: str) -> None:
+        with self._lock:
+            if conversation_id not in self._conversations:
+                self._conversations[conversation_id] = []
+            self._conversations[conversation_id].append(
+                {"role": role, "content": content}
+            )
+
+    def reset(self, conversation_id: str) -> None:
+        with self._lock:
+            self._conversations[conversation_id] = []
+
+    def has(self, conversation_id: str) -> bool:
+        with self._lock:
+            return conversation_id in self._conversations
+
+
+# --------------------------------------------------------------------------- #
+# App state
+# --------------------------------------------------------------------------- #
+
+class AppState:
+    """Holds shared state for the web app."""
+
+    def __init__(self):
+        self.config: Optional[AppConfig] = None
+        self.embedder = None
+        self.chat_model = None
+        self.chunks: list = []
+        self.embeddings = None
+        self.index_loaded = False
+        self.conversations = ConversationStore()
+        self._init_lock = threading.Lock()
+        self._init_done = False
+
+
+app_state = AppState()
+
+
+# --------------------------------------------------------------------------- #
+# HTML UI (external template for maintainability)
 # --------------------------------------------------------------------------- #
 
 HTML_UI = """<!DOCTYPE html>
@@ -60,31 +163,65 @@ HTML_UI = """<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PDF Chatbot</title>
+    <link href="https://unpkg.com/marked@12.0.2/marked.min.css" rel="stylesheet">
+    <script src="https://unpkg.com/marked@12.0.2/marked.min.js"></script>
     <style>
         * { box-sizing: border-box; }
+        :root {
+            --bg: #f8fafc;
+            --surface: #ffffff;
+            --border: #e2e8f0;
+            --text: #0f172a;
+            --text-muted: #64748b;
+            --primary: #0a84ff;
+            --primary-hover: #006ed6;
+            --user-bg: #0a84ff;
+            --user-text: #ffffff;
+            --bot-bg: #f1f5f9;
+            --bot-text: #0f172a;
+            --danger: #ff3b30;
+            --radius: 12px;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0f172a;
+                --surface: #1e293b;
+                --border: #334155;
+                --text: #f1f5f9;
+                --text-muted: #94a3b8;
+                --primary: #3b82f6;
+                --primary-hover: #60a5fa;
+                --user-bg: #3b82f6;
+                --user-text: #ffffff;
+                --bot-bg: #334155;
+                --bot-text: #f1f5f9;
+            }
+        }
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
             margin: 0;
             padding: 0;
-            background: #f5f5f7;
+            background: var(--bg);
+            color: var(--text);
             height: 100vh;
             display: flex;
             flex-direction: column;
         }
         header {
-            background: #1a1a1a;
-            color: white;
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
             padding: 16px 24px;
             display: flex;
             align-items: center;
             gap: 16px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
         }
         header h1 {
             font-size: 18px;
             font-weight: 600;
             margin: 0;
             flex: 1;
+            letter-spacing: -0.5px;
         }
         .controls {
             display: flex;
@@ -95,36 +232,44 @@ HTML_UI = """<!DOCTYPE html>
             display: flex;
             align-items: center;
             gap: 8px;
-            background: #2a2a2a;
+            background: rgba(0,0,0,0.05);
             padding: 6px 12px;
             border-radius: 6px;
+            border: 1px solid var(--border);
         }
         .control-group label {
-            font-size: 13px;
-            color: #ccc;
+            font-size: 12px;
+            color: var(--text-muted);
             margin: 0;
         }
         select {
-            background: #3a3a3a;
-            color: white;
-            border: 1px solid #555;
+            background: var(--surface);
+            color: var(--text);
+            border: 1px solid var(--border);
             border-radius: 4px;
             padding: 6px 10px;
             font-size: 13px;
             cursor: pointer;
+            outline: none;
         }
-        select option { background: #3a3a3a; color: white; }
-        .toggle {
-            background: #4a4a4a;
-            color: white;
+        select option { background: var(--surface); color: var(--text); }
+        .btn {
             border: none;
-            border-radius: 4px;
-            padding: 6px 12px;
+            border-radius: 6px;
+            padding: 6px 14px;
             font-size: 13px;
+            font-weight: 500;
             cursor: pointer;
+            cursor: pointer;
+            transition: all 0.2s;
         }
-        .toggle.active { background: #0a84ff; }
-        .toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-primary { background: var(--primary); color: white; }
+        .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+        .btn-secondary { background: var(--border); color: var(--text); }
+        .btn-secondary:hover:not(:disabled) { background: #cbd5e1; }
+        .btn-danger { background: var(--danger); color: white; }
+        .btn-danger:hover:not(:disabled) { background: #e5484d; }
         main {
             flex: 1;
             overflow-y: auto;
@@ -133,45 +278,100 @@ HTML_UI = """<!DOCTYPE html>
             flex-direction: column;
             gap: 16px;
         }
+        .empty-state {
+            align-self: center;
+            color: var(--text-muted);
+            font-size: 16px;
+            margin-top: 80px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+        .empty-state svg { width: 48px; height: 48px; opacity: 0.5; }
         .message {
             max-width: 700px;
             padding: 14px 18px;
-            border-radius: 12px;
+            border-radius: var(--radius);
             font-size: 15px;
-            line-height: 1.5;
+            line-height: 1.6;
+            animation: fadeIn 0.2s ease-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
         }
         .message.user {
             align-self: flex-end;
-            background: #0a84ff;
-            color: white;
+            background: var(--user-bg);
+            color: var(--user-text);
             border-bottom-right-radius: 4px;
         }
         .message.bot {
             align-self: flex-start;
-            background: white;
-            color: #1a1a1a;
-            border: 1px solid #e0e0e0;
+            background: var(--bot-bg);
+            color: var(--bot-text);
+            border: 1px solid var(--border);
             border-bottom-left-radius: 4px;
-            box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+        }
+        .message-content {
+            white-space: pre-wrap;
+            word-break: break-word;
         }
         .sources {
             font-size: 12px;
-            color: #0a84ff;
-            margin-top: 8px;
-            border-top: 1px solid #e0e0e0;
+            color: var(--text-muted);
+            margin-top: 10px;
+            border-top: 1px solid var(--border);
             padding-top: 8px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
         }
-        .sources b { color: #1a1a1a; }
-        .empty-state {
-            align-self: center;
-            color: #888;
-            font-size: 15px;
-            margin-top: 60px;
+        .source-chip {
+            background: var(--border);
+            color: var(--text);
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
         }
+        .empty-sources { color: var(--text-muted); font-style: italic; }
+        .typing-indicator {
+            font-size: 13px;
+            color: var(--text-muted);
+            font-style: italic;
+            padding: 4px 0;
+        }
+        .typing-indicator span { animation: blink 1.4s infinite both; }
+        .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+        .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+        @keyframes blink { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+        .error {
+            color: var(--danger);
+            font-size: 13px;
+            margin-top: 8px;
+            background: rgba(255, 59, 48, 0.1);
+            padding: 8px 12px;
+            border-radius: 6px;
+            border: 1px solid rgba(255, 59, 48, 0.2);
+        }
+        .lang-badge {
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            padding: 2px 6px;
+            border-radius: 4px;
+            margin-bottom: 6px;
+            display: inline-block;
+        }
+        .lang-en { background: #e0f2fe; color: #0369a1; }
+        .lang-fa { background: #fff7ed; color: #c2410c; }
+        .rtl { direction: rtl; text-align: right; }
         footer {
-            background: white;
-            border-top: 1px solid #e0e0e0;
-            padding: 16px 24px;
+            background: var(--surface);
+            border-top: 1px solid var(--border);
+            padding: 14px 24px;
             display: flex;
             gap: 12px;
             align-items: center;
@@ -179,14 +379,16 @@ HTML_UI = """<!DOCTYPE html>
         #input {
             flex: 1;
             padding: 12px 18px;
-            border: 1px solid #d0d0d0;
+            border: 1px solid var(--border);
             border-radius: 8px;
             font-size: 15px;
             outline: none;
+            background: var(--surface);
+            color: var(--text);
         }
-        #input:focus { border-color: #0a84ff; }
+        #input:focus { border-color: var(--primary); }
         button.send {
-            background: #0a84ff;
+            background: var(--primary);
             color: white;
             border: none;
             border-radius: 8px;
@@ -194,28 +396,28 @@ HTML_UI = """<!DOCTYPE html>
             font-size: 15px;
             font-weight: 500;
             cursor: pointer;
+            transition: all 0.2s;
         }
         button.send:disabled { opacity: 0.6; cursor: not-allowed; }
-        button.send:hover:not(:disabled) { background: #006ed6; }
-        .typing {
-            font-size: 13px;
-            color: #666;
-            font-style: italic;
-        }
-        .error {
-            color: #ff3b30;
-            font-size: 13px;
-            margin-top: 8px;
-        }
-        .lang-badge {
+        button.send:hover:not(:disabled) { background: var(--primary-hover); }
+        .status-bar {
             font-size: 11px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
+            color: var(--text-muted);
+            padding: 4px 24px;
+            border-top: 1px solid var(--border);
+            background: var(--surface);
         }
-        .lang-en { color: #0a84ff; }
-        .lang-fa { color: #ff9500; }
-        .rtl { direction: rtl; text-align: right; }
+        .copy-btn {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+            padding: 4px;
+            margin-left: 8px;
+            border-radius: 4px;
+        }
+        .copy-btn:hover { background: var(--border); }
+        .copy-btn:active { background: #cbd5e1; }
     </style>
 </head>
 <body>
@@ -229,44 +431,70 @@ HTML_UI = """<!DOCTYPE html>
                     <option value="fa">Farsi / Persian</option>
                 </select>
             </div>
-            <button class="toggle" id="voiceToggle" disabled>
-                🎙️ Voice: Off
-            </button>
+            <button class="btn btn-secondary" id="newChat" title="New chat">🔄</button>
+            <button class="btn btn-primary" id="voiceBtn" title="Voice input (ASR)">🎙️ Voice: On</button>
         </div>
     </header>
     <main id="chat">
-        <div class="empty-state">Ask a question about your document.</div>
+        <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"></path>
+            </svg>
+            <div>Ask a question about your document</div>
+        </div>
     </main>
     <footer>
+        <div class="status-bar" id="status">Ready</div>
         <input type="text" id="input" placeholder="Type your question..." autocomplete="off">
-        <button class="send" id="send">Send</button>
+        <button class="btn btn-primary send" id="send">Send</button>
     </footer>
     <script>
         const languageSelect = document.getElementById('language');
-        const voiceToggle = document.getElementById('voiceToggle');
+        const newChatBtn = document.getElementById('newChat');
         const chat = document.getElementById('chat');
         const input = document.getElementById('input');
         const sendBtn = document.getElementById('send');
         const emptyState = document.querySelector('.empty-state');
+        const statusBar = document.getElementById('status');
 
         let isThinking = false;
+        let conversationId = crypto.randomUUID();
+
+        function setStatus(text) { statusBar.textContent = text; }
 
         function addMessage(text, isUser, language) {
             if (emptyState) emptyState.style.display = 'none';
             const div = document.createElement('div');
             div.className = 'message ' + (isUser ? 'user' : 'bot');
             if (!isUser && language === 'fa') div.classList.add('rtl');
-            const langBadge = isUser ? '' : `<span class="lang-badge lang-${language}">${language}</span> `;
-            div.innerHTML = langBadge + text.replace(/\n/g, '<br>');
+
+            let html = '';
+            if (!isUser) {
+                html += `<span class="lang-badge lang-${language}">${language}</span>`;
+            }
+            html += '<div class="message-content">' + marked.parse(text) + '</div>';
+
+            if (!isUser) {
+                html += `
+                    <button class="copy-btn" onclick="copyText(this, '${escapeHtml(text)}')" title="Copy">📋</button>
+                `;
+                html += `<div class="sources" id="sources-${Date.now()}"></div>`;
+            }
+            div.innerHTML = html;
             chat.appendChild(div);
             chat.scrollTop = chat.scrollHeight;
+            return div;
+        }
+
+        function escapeHtml(text) {
+            return text.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[m]));
         }
 
         function showTyping() {
             const div = document.createElement('div');
             div.id = 'typing';
             div.className = 'message bot';
-            div.innerHTML = '<span class="typing">Chatbot is thinking...</span>';
+            div.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
             chat.appendChild(div);
             chat.scrollTop = chat.scrollHeight;
         }
@@ -282,6 +510,7 @@ HTML_UI = """<!DOCTYPE html>
             isThinking = true;
             sendBtn.disabled = true;
             input.disabled = true;
+            setStatus('Processing...');
 
             addMessage(text, true, 'en');
             input.value = '';
@@ -293,20 +522,24 @@ HTML_UI = """<!DOCTYPE html>
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         message: text,
-                        language: languageSelect.value
+                        language: languageSelect.value,
+                        conversation_id: conversationId
                     })
                 });
                 if (!response.ok) throw new Error('Server error: ' + response.status);
                 const data = await response.json();
                 hideTyping();
-                addMessage(data.answer, false, data.language || 'en');
+
+                const msgDiv = addMessage(data.answer, false, data.language || 'en');
                 if (data.sources && data.sources.length) {
-                    const srcDiv = document.createElement('div');
-                    srcDiv.className = 'sources';
-                    srcDiv.innerHTML = '<b>Sources:</b> ' + data.sources.join(', ');
-                    chat.appendChild(srcDiv);
-                    chat.scrollTop = chat.scrollHeight;
+                    const srcContainer = msgDiv.querySelector('.sources');
+                    if (srcContainer) {
+                        srcContainer.innerHTML = '<b>Sources:</b> ' +
+                            data.sources.map(s => `<span class="source-chip">${s}</span>`).join(' ');
+                    }
                 }
+                conversationId = data.conversation_id || conversationId;
+                setStatus('Ready');
             } catch (err) {
                 hideTyping();
                 const errDiv = document.createElement('div');
@@ -314,6 +547,7 @@ HTML_UI = """<!DOCTYPE html>
                 errDiv.textContent = 'Error: ' + err.message;
                 chat.appendChild(errDiv);
                 chat.scrollTop = chat.scrollHeight;
+                setStatus('Error');
             } finally {
                 isThinking = false;
                 sendBtn.disabled = false;
@@ -322,24 +556,150 @@ HTML_UI = """<!DOCTYPE html>
             }
         }
 
+        async function resetChat() {
+            if (isThinking) return;
+            try {
+                await fetch('/api/chat/reset', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ conversation_id: conversationId })
+                });
+            } catch (e) {}
+            conversationId = crypto.randomUUID();
+            chat.innerHTML = '';
+            emptyState.style.display = 'flex';
+            setStatus('New chat started');
+        }
+
+        async function copyText(btn, text) {
+            try {
+                await navigator.clipboard.writeText(text);
+                const orig = btn.textContent;
+                btn.textContent = '✓';
+                setTimeout(() => btn.textContent = orig, 1500);
+            } catch (e) {}
+        }
+
         sendBtn.addEventListener('click', sendMessage);
         input.addEventListener('keypress', (e) => {
             if (e.key === 'Enter') sendMessage();
         });
+        newChatBtn.addEventListener('click', resetChat);
+
+        // Voice input (Web Speech API) - enabled by default
+        const voiceBtn = document.getElementById('voiceBtn');
+        let voiceRecognition = null;
+        let voiceEnabled = true;
+
+        function initVoice() {
+            if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+                voiceBtn.disabled = true;
+                voiceBtn.textContent = '🎙️ Voice: Not supported';
+                voiceBtn.title = 'Browser does not support Web Speech API';
+                voiceEnabled = false;
+                return;
+            }
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            voiceRecognition = new SpeechRecognition();
+            voiceRecognition.continuous = false;
+            voiceRecognition.interimResults = false;
+            voiceRecognition.lang = languageSelect.value === 'fa' ? 'fa-IR' : 'en-US';
+
+            voiceRecognition.onstart = () => {
+                voiceBtn.classList.add('btn-danger');
+                voiceBtn.textContent = '🎙️ Listening...';
+                setStatus('Listening... speak now');
+            };
+
+            voiceRecognition.onresult = (event) => {
+                const transcript = event.results[0][0].transcript;
+                input.value = transcript;
+                setStatus('Voice input captured');
+            };
+
+            voiceRecognition.onerror = (event) => {
+                console.error('Voice recognition error:', event.error);
+                voiceBtn.classList.remove('btn-danger');
+                voiceBtn.textContent = '🎙️ Voice: On';
+                setStatus('Voice input error: ' + event.error);
+            };
+
+            voiceRecognition.onend = () => {
+                voiceBtn.classList.remove('btn-danger');
+                voiceBtn.textContent = '🎙️ Voice: On';
+                setStatus('Ready');
+            };
+        }
+
+        voiceBtn.addEventListener('click', () => {
+            if (!voiceEnabled || !voiceRecognition) return;
+            if (isThinking) return;
+            voiceRecognition.start();
+        });
+
+        languageSelect.addEventListener('change', () => {
+            if (voiceRecognition) {
+                voiceRecognition.lang = languageSelect.value === 'fa' ? 'fa-IR' : 'en-US';
+            }
+        });
+
         input.focus();
 
-        // Voice toggle placeholder
-        voiceToggle.addEventListener('click', () => {
-            alert('Voice input requires local STT setup. Check the console for details.');
-        });
+        // Initialize
+        initVoice();
+        setStatus('Ready');
     </script>
 </body>
 </html>"""
 
 
 # --------------------------------------------------------------------------- #
-# App creation
+# App factory
 # --------------------------------------------------------------------------- #
+
+def _ensure_index_loaded(state: AppState) -> None:
+    """Lazy-load or build the RAG index on first request."""
+    if state._init_done:
+        return
+    with state._init_lock:
+        if state._init_done:
+            return
+        config = state.config
+        md_path = Path(config.paths.md_path)
+        index_dir = Path(config.paths.index_dir)
+
+        if not md_path.exists():
+            state.index_loaded = False
+            state._init_done = True
+            return
+
+        # Try to load existing index
+        chunks_path = index_dir / "chunks.json"
+        embeddings_path = index_dir / "embeddings.npy"
+
+        if chunks_path.exists() and embeddings_path.exists():
+            import numpy as np
+            state.chunks, state.embeddings = rag_mod.load_index(index_dir, state.embedder)
+        else:
+            # Build index from markdown
+            import numpy as np
+            from ..pipeline.transcribe import read_pages, chunk_text
+            pages = read_pages(md_path)
+            chunks = []
+            for page_num, body in pages:
+                for ch in chunk_text(body, size=config.rag.chunk_chars, overlap=config.rag.chunk_overlap):
+                    chunks.append({"page": page_num, "text": ch})
+            vectors = state.embedder.embed([c["text"] for c in chunks])
+            state.embeddings = np.asarray(vectors, dtype="float32")
+            index_dir.mkdir(parents=True, exist_ok=True)
+            state.chunks = chunks
+            with open(index_dir / "chunks.json", "w", encoding="utf-8") as f:
+                json.dump(chunks, f, ensure_ascii=False, indent=1)
+            np.save(index_dir / "embeddings.npy", state.embeddings)
+
+        state.index_loaded = True
+        state._init_done = True
+
 
 def create_app(
     config: Optional[AppConfig] = None,
@@ -351,39 +711,13 @@ def create_app(
         config = AppConfig.from_env()
 
     if embedder is None:
-        from ..models.factory import create_embedder as _ce
-        embedder = _ce(config=config.embedder)
+        embedder = create_embedder(config=config.embedder)
     if chat_model is None:
-        from ..models.factory import create_chat_model as _ccm
-        chat_model = _ccm(config=config.chat)
+        chat_model = create_chat_model(config=config.chat)
 
-    # Load or build RAG index
-    from pathlib import Path
-    md_path = Path(config.paths.md_path)
-    index_dir = Path(config.paths.index_dir)
-
-    chunks = None
-    embeddings = None
-    if (index_dir / "chunks.json").exists() and (
-        index_dir / "embeddings.npy"
-    ).exists():
-        chunks, embeddings = rag_mod.load_index(index_dir, embedder)
-    else:
-        # Build index lazily on first request if markdown exists
-        if md_path.exists():
-            import numpy as np
-            vectors = embedder.embed(
-                [c["text"] for c in _chunk_markdown(md_path, config.rag)]
-            )
-            embeddings = np.asarray(vectors, dtype="float32")
-            index_dir.mkdir(parents=True, exist_ok=True)
-            chunks = _chunk_markdown(md_path, config.rag)
-            import json
-            with open(index_dir / "chunks.json", "w", encoding="utf-8") as f:
-                json.dump(chunks, f, ensure_ascii=False, indent=1)
-            np.save(index_dir / "embeddings.npy", embeddings)
-        else:
-            chunks, embeddings = [], None
+    app_state.config = config
+    app_state.embedder = embedder
+    app_state.chat_model = chat_model
 
     app = FastAPI(title="pdf-chatbot", version="0.1.0")
 
@@ -404,111 +738,84 @@ def create_app(
     @app.get("/api/config", response_model=ConfigResponse)
     async def config_endpoint():
         return ConfigResponse(
-            host=config.voice.stt_provider,  # placeholder; real host set in run()
-            port=0,
+            host="localhost",
+            port=48092,
             language=config.language.code,
             stt_provider=config.voice.stt_provider,
             tts_provider=config.voice.tts_provider,
         )
 
+    @app.get("/api/health", response_model=HealthResponse)
+    async def health():
+        _ensure_index_loaded(app_state)
+        return HealthResponse(
+            status="ok" if app_state.index_loaded else "no_index",
+            index_loaded=app_state.index_loaded,
+            total_chunks=len(app_state.chunks) if app_state.chunks else 0,
+        )
+
+    @app.post("/api/chat/reset")
+    async def chat_reset(req: ChatRequest):
+        cid = req.conversation_id or "default"
+        app_state.conversations.reset(cid)
+        return {"status": "reset", "conversation_id": cid}
+
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest):
-        if not chunks or embeddings is None:
+        _ensure_index_loaded(app_state)
+
+        if not app_state.chunks or app_state.embeddings is None:
             raise HTTPException(
                 status_code=400,
-                detail="No document index available. Build the index first.",
+                detail="No document index available. Build the index first with `pdf-chatbot build-index`.",
             )
+
+        cid = req.conversation_id or "default"
 
         # Retrieve all relevant chunks
         hits = rag_mod.retrieve_all(
-            req.message, chunks, embeddings, embedder, config.rag
+            req.message, app_state.chunks, app_state.embeddings,
+            app_state.embedder, config.rag
         )
 
         context_parts = []
         sources = []
         for idx, score in hits:
-            ch = chunks[idx]
+            ch = app_state.chunks[idx]
             context_parts.append(f"[Page {ch['page']}] {ch['text']}")
             sources.append(f"page {ch['page']}")
 
         context = "\n\n".join(context_parts)
 
-        system = """You are a helpful assistant answering questions about a book chapter.
+        system_prompt = SYSTEM_PROMPTS.get(req.language, SYSTEM_PROMPTS["en"])
+        user_prompt = USER_PROMPTS.get(req.language, USER_PROMPTS["en"]).format(
+            context=context, question=req.message
+        )
 
-You are given ALL relevant excerpts from the document (not just the single best one).
-Use ALL of the provided context to form a complete answer. If the answer is spread
-across multiple excerpts/pages, combine them. Cite the page number(s) you used,
-e.g. "According to page 14...". If the answer isn't in the context, say so.
-Be concise but complete. Do not invent facts."""
+        # Add conversation history to messages
+        messages = [{"role": "system", "content": system_prompt}]
+        history = app_state.conversations.get(cid)
+        for h in history:
+            messages.append(h)
+        messages.append({"role": "user", "content": user_prompt})
 
-        user = f"""Context (from the document — ALL relevant excerpts):
-{context}
-
-Question: {req.message}
-
-Answer using the context above, with page citations."""
-
-        answer = chat_model.chat(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+        answer = app_state.chat_model.chat(
+            messages,
             temperature=0.3,
         )
+
+        # Store in conversation history
+        app_state.conversations.add(cid, "user", req.message)
+        app_state.conversations.add(cid, "assistant", answer)
 
         return ChatResponse(
             answer=answer,
             sources=sources,
             language=req.language,
+            conversation_id=cid,
         )
 
-    # Stash config on app for run()
-    app.state.config = config
-    app.state.embedder = embedder
-    app.state.chat_model = chat_model
-    app.state.chunks = chunks
-    app.state.embeddings = embeddings
-
     return app
-
-
-def _chunk_markdown(md_path: Path, rag) -> list:
-    """Simple chunker for initial index build."""
-    text = md_path.read_text(encoding="utf-8")
-    import re
-    page_re = re.compile(r"<!-- PAGE (\d+) -->(.*?)<!-- END PAGE \1 -->", re.DOTALL)
-    pages = []
-    for m in page_re.finditer(text):
-        page_num = int(m.group(1))
-        body = m.group(2).strip()
-        if body:
-            pages.append((page_num, body))
-    if not pages:
-        pages = [(1, text.strip())]
-
-    chunks = []
-    size = rag.chunk_chars
-    overlap = rag.chunk_overlap
-    for page_num, body in pages:
-        if len(body) <= size:
-            chunks.append({"page": page_num, "text": body})
-            continue
-        start = 0
-        while start < len(body):
-            end = min(start + size, len(body))
-            if end < len(body):
-                cut = end
-                for sep in ("\n\n", "\n", ". ", "? ", "! "):
-                    idx = body.rfind(sep, start, end)
-                    if idx != -1 and idx > start + size // 2:
-                        cut = idx + len(sep)
-                        break
-                end = cut
-            chunks.append({"page": page_num, "text": body[start:end].strip()})
-            if end >= len(body):
-                break
-            start = max(end - overlap, start + 1)
-    return [c for c in chunks if c]
 
 
 def run(
@@ -520,16 +827,6 @@ def run(
     import uvicorn
 
     app_instance = create_app(config=config)
-    # Override config endpoint with real host/port
-    @app_instance.get("/api/config", response_model=ConfigResponse)
-    async def config_endpoint():
-        return ConfigResponse(
-            host=host,
-            port=port,
-            language=app_instance.state.config.language.code,
-            stt_provider=app_instance.state.config.voice.stt_provider,
-            tts_provider=app_instance.state.config.voice.tts_provider,
-        )
 
     print(f"PDF Chatbot web UI: http://{host}:{port}")
     uvicorn.run(app_instance, host=host, port=port, log_level="info")

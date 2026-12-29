@@ -8,5 +8,8 @@ rich>=15.0
 fastapi>=0.169
 uvicorn>=0.58
 
-# Optional: local speech-to-text via faster-whisper
+# ASR (Speech-to-Text) - DEFAULT voice input method
+faster-whisper>=1.0
+
+# Optional: additional voice/audio dependencies for TUI microphone recording
 # pip install -r requirements-voice.txt

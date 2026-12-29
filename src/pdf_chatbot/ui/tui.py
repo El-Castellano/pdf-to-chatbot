@@ -224,7 +224,9 @@ Answer using the context above, with page citations."""
                     "[bold cyan][T][/bold cyan] Type   "
                     "[bold cyan][Q][/bold cyan] Quit"
                 )
-                choice = input("\nChoose (V/T/Q): ").strip().lower()
+                choice = (
+                    input("\nChoose (V/T/Q) [V]: ").strip().lower() or "v"
+                )
             else:
                 choice = "t"
 

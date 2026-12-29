@@ -1,9 +1,7 @@
-# Voice input dependencies (optional, for speech-to-text via microphone)
+# Additional voice/audio dependencies for TUI microphone recording
 # Install with: pip install -r requirements-voice.txt
-faster-whisper>=1.0
 sounddevice>=0.4.6
 scipy>=1.11
 
 # Optional: Telegram TinyASR STT (build from source)
-# pip install -r requirements-voice.txt
 # git clone https://github.com/dkaraush/tinyasr && cargo build --release --features c-api

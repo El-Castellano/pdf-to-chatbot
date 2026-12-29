@@ -51,7 +51,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--voice",
         action="store_true",
         default=None,
-        help="Enable voice input (microphone + STT). Defaults to STT_PROVIDER in .env.",
+        help="Enable voice input (microphone + STT). Default: ON when STT_PROVIDER is set.",
     )
     p_chat.add_argument(
         "--no-voice",
