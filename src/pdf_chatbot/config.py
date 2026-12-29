@@ -129,7 +129,6 @@ class VoiceConfig:
 @dataclass
 class LanguageConfig:
     code: str = "en"  # "en" or "fa"
-    ocr_engine: str = "vision"  # "vision" or "khatkhan" (Farsi OCR)
     khatkhan_command: str = "khatkhan"
     nastaliq: bool = False
 
@@ -137,7 +136,6 @@ class LanguageConfig:
     def from_env(cls) -> "LanguageConfig":
         return cls(
             code=_getenv("LANGUAGE_CODE", "en"),
-            ocr_engine=_getenv("Farsi_OCR_ENGINE", "vision"),
             khatkhan_command=_getenv("KHATKHAN_COMMAND", "khatkhan"),
             nastaliq=_getenv_bool("KHATKHAN_NASTALIQ", False),
         )

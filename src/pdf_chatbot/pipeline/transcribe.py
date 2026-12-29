@@ -1,14 +1,12 @@
 """PDF -> Markdown transcription.
 
-Supports two modes:
+Two modes:
 
-* **Vision** (default, any language): render each page to an image and send it
-  to a vision-capable chat model (e.g. LFM3-Omni, Qwen-VL) with a transcription
-  prompt.
+* **Vision** (default): render each page to an image and send it to a
+  vision-capable chat model (e.g. LFM3-Omni, Qwen-VL).
 * **Khatkhan OCR** (Farsi/Persian): render each page to an image and run it
-  through khatkhan (https://github.com/RezaRoustaei/khatkhan), a small offline
-  OCR engine for printed Persian. Optionally refine the OCR output with an LLM
-  to fix spacing, ZWNJ (half-space), and recognition errors.
+  through khatkhan (https://github.com/RezaRoustaei/khatkhan), an offline OCR
+  engine for printed Persian. Credit: Reza Roustaei, Apache-2.0.
 
 Resumable: already-transcribed pages are skipped on re-run.
 """
@@ -23,67 +21,66 @@ from typing import Optional
 
 import pymupdf  # PyMuPDF
 
-from ..config import PathConfig
 from ..models.base import ChatModel
 from ..ocr.khatkhan import KhatkhanOCR
 
 # --------------------------------------------------------------------------- #
-# English prompts (default)
+# Prompts
 # --------------------------------------------------------------------------- #
 
-SYSTEM_PROMPT_EN = """You are an expert document transcription assistant.
+SYSTEM_PROMPT = """You are an expert document transcription assistant.
 
-Your job is to convert an image of a single PDF page into clean, faithful
-Markdown. Follow these rules strictly:
+Convert an image of a single PDF page into clean, faithful Markdown.
 
-- Transcribe ALL visible text on the page. Do not skip paragraphs, headings,
-  footnotes, captions, page numbers, or small print.
-- Preserve the document structure using Markdown:
-  * Use # / ## / ### for headings (largest heading on the page = #).
-  * Use - or * for bulleted lists and 1. 2. 3. for numbered lists.
-  * Use > for blockquotes / callout boxes.
-  * Represent tables as Markdown tables (| col | col |). If a table is too
-    complex to render faithfully, transcribe it row-by-row as plain text
-    and note that it was a table.
-  * Use **bold** and *italic* where the source clearly uses them.
-- Preserve the reading order (top to bottom, left to right, columns if present).
-- Do NOT add commentary, summaries, introductions, or explanations.
-- Do NOT invent content that is not visible on the page.
-- Output ONLY the Markdown transcription for this page, nothing else.
+- Transcribe ALL visible text: headings, paragraphs, footnotes, captions,
+  page numbers, small print. Skip nothing.
+- Preserve document structure:
+  * # / ## / ### for headings (largest = #)
+  * - or * for bulleted lists; 1. 2. 3. for numbered lists
+  * > for blockquotes / callout boxes
+  * | col | col | for tables (or row-by-row plain text if too complex)
+  * **bold** and *italic* where the source uses them
+- Preserve reading order (top to bottom, left to right, columns if present).
+- No commentary, summaries, introductions, or explanations.
+- Do not invent content not visible on the page.
+- Output ONLY the Markdown transcription.
 - If the page is blank or illegible, output exactly: [BLANK OR ILLEGIBLE PAGE]
 """
 
-USER_PROMPT_EN = (
+USER_PROMPT = (
     "Transcribe this PDF page into Markdown. Output only the Markdown, "
     "no preamble, no explanation."
 )
 
-# --------------------------------------------------------------------------- #
-# Farsi/Persian prompts
-# --------------------------------------------------------------------------- #
-
 SYSTEM_PROMPT_FA = """شما یک Helpful transcriber هستید. وظیفه شما تبدیل تصویر یک صفحه PDF به Markdown با دقت و وفی به متن اصلی است.
 
-قوانین به صورتStrict:
+قوانین:
 
-- همه متن قابلِ مشاهده در صفحه را Transcribe کنید. هیچ پاراگراف، سربرگ، حاشیه‌نوشت، 캡شن، شماره صفحه یا متن کوچک را نپذیرید.
+- همه متن قابلِ مشاهده در صفحه را بنویسید: سربرگ‌ها، پاراگراف‌ها، حاشیه‌نوشت‌ها، 캡شن‌ها، شماره صفحات و متن کوچک. هیچ شيء را حذف نکنید.
 - ساختار سند را با Markdown حفظ کنید:
-  * از # / ## / ### برای سربرگ‌ها استفاده کنید (بزرگ‌ترین سربرگ صفحه = #).
-  * از - یا * برای لیست‌های marc-ordered و 1. 2. 3. برای لیست‌های numbered استفاده کنید.
-  * از > برای blockquote / باکس‌های استنادی استفاده کنید.
-  * جداول را به عنوان جدول Markdown بنویسید (| ستون | ستون |). اگر جدول معقد است، سطر به سطر به صورت متن ساده بنویسید و مشخص کنید که جدول بود.
-  * از **bold** و *italic* برای متن‌های برجسته در منبع استفاده کنید.
+  * # / ## / ### برای سربرگ‌ها (بزرگ‌ترین = #)
+  * - یا * برای لیست‌های marc-ordered و 1. 2. 3. برای لیست‌های numbered
+  * > برای blockquote / باکس‌های استنادی
+  * | ستون | ستون | برای جداول (یا سطر به سطر متن ساده اگر جدول معقد است)
+  * **bold** و *italic* برای متن‌های برجسته در منبع
 - ترتیب خواندن را از بالا به پایین، از راست به چپ (ستون‌ها اگر وجود داشته باشد) حفظ کنید.
-- هیچ توضیحية، خلاصه، مقدمه یا متن اضافه‌ای ننویسید.
+- هیچ توضیح، خلاصه، مقدمه یا متن اضافه‌ای ننویسید.
 - محتوایی که در صفحه قابل مشاهده نیست را ایجاد نکنید.
-- فقط Transcribed Markdown صفحه را خارج کنید، هیچ متنی دیگر.
+- فقط Markdown ترanke-end شده صفحه را خارج کنید، هیچ متنی دیگر.
 - اگر صفحه خالی یا ناقابل‌خوان است، دقیقاً این متن را خارج کنید: [صفحه خالی یا ناقابل‌خوان]
 """
 
 USER_PROMPT_FA = (
-    "این صفحه PDF را به Markdown Transcribe کنید. فقط Markdown را خارج کنید،"
-    "without مقدمه یا توضیح."
+    "این صفحه PDF را به Markdown تبدیل کنید. فقط Markdown را خارج کنید،"
+    "بدون مقدمه یا توضیح."
 )
+
+
+def _prompts(language: str) -> tuple[str, str]:
+    if language == "fa":
+        return SYSTEM_PROMPT_FA, USER_PROMPT_FA
+    return SYSTEM_PROMPT, USER_PROMPT
+
 
 # --------------------------------------------------------------------------- #
 # Rendering
@@ -98,36 +95,45 @@ def render_page_to_png(doc: pymupdf.Document, page_index: int, dpi: int) -> byte
     return pix.tobytes("png")
 
 
-def call_vision_chat(
-    chat_model: ChatModel,
-    image_bytes: bytes,
+# --------------------------------------------------------------------------- #
+# Per-page transcription
+# --------------------------------------------------------------------------- #
+
+def transcribe_page(
+    doc: pymupdf.Document,
+    page_index: int,
+    *,
     language: str = "en",
+    chat_model: Optional[ChatModel] = None,
+    ocr: Optional[KhatkhanOCR] = None,
+    dpi: int = 150,
+    max_retries: int = 3,
 ) -> str:
-    """Send one page image to the chat model and return the Markdown text."""
+    """Transcribe one PDF page using the configured engine.
+
+    Uses the vision chat model for English, or khatkhan OCR for Farsi.
+    Retries with exponential backoff on transient failures.
+    """
+    if language == "fa":
+        if ocr is None:
+            raise ValueError("khatkhan OCR instance required for Farsi")
+        return ocr.transcribe_page(doc, page_index, dpi)
+
+    if chat_model is None:
+        raise ValueError("chat model required for English")
+
+    system_prompt, user_prompt = _prompts(language)
+    image_bytes = render_page_to_png(doc, page_index, dpi)
     b64 = base64.b64encode(image_bytes).decode("utf-8")
-    system_prompt = SYSTEM_PROMPT_FA if language == "fa" else SYSTEM_PROMPT_EN
-    user_prompt = USER_PROMPT_FA if language == "fa" else USER_PROMPT_EN
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt, "images": [b64]},
     ]
-    return chat_model.chat(messages, temperature=0.2).strip()
 
-
-def transcribe_page_vision(
-    doc: pymupdf.Document,
-    page_index: int,
-    chat_model: ChatModel,
-    dpi: int,
-    language: str = "en",
-    max_retries: int = 3,
-) -> str:
-    """Render + transcribe a single page via vision LLM, with retries."""
-    image_bytes = render_page_to_png(doc, page_index, dpi)
     last_error: Optional[Exception] = None
     for attempt in range(1, max_retries + 1):
         try:
-            return call_vision_chat(chat_model, image_bytes, language)
+            return chat_model.chat(messages, temperature=0.2).strip()
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             wait = 4 * (2 ** (attempt - 1))
@@ -140,16 +146,6 @@ def transcribe_page_vision(
     raise RuntimeError(
         f"page {page_index + 1} failed after {max_retries} attempts: {last_error}"
     ) from last_error
-
-
-def transcribe_page_khatkhan(
-    doc: pymupdf.Document,
-    page_index: int,
-    ocr: KhatkhanOCR,
-    dpi: int = 150,
-) -> str:
-    """Render + OCR a single PDF page with khatkhan (Farsi OCR)."""
-    return ocr.transcribe_page(doc, page_index, dpi)
 
 
 # --------------------------------------------------------------------------- #
@@ -176,36 +172,14 @@ def run(
     ocr: Optional[KhatkhanOCR] = None,
     dpi: int = 150,
 ) -> None:
-    """Transcribe every page of ``pdf_path`` into ``md_path``.
-
-    Args:
-        pdf_path: Source PDF file.
-        md_path: Output Markdown file.
-        language: ``"en"`` (vision LLM) or ``"fa"`` (khatkhan OCR for Persian).
-        chat_model: Required when ``language="en"``.
-        ocr: Required when ``language="fa"``.
-        dpi: Render DPI for page images.
-    """
+    """Transcribe every page of ``pdf_path`` into ``md_path``."""
     if not pdf_path.exists():
         print(f"ERROR: PDF not found: {pdf_path}", file=sys.stderr)
         sys.exit(1)
 
-    if language == "fa" and ocr is None:
-        print(
-            "ERROR: khatkhan OCR instance required for Farsi transcription.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    if language == "en" and chat_model is None:
-        print(
-            "ERROR: chat model required for English transcription.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
     doc = pymupdf.open(pdf_path)
     total = doc.page_count
-    engine = "khatkhan OCR" if language == "fa" else "vision LLM"
+    engine = "khatkhan OCR (Persian)" if language == "fa" else "vision LLM"
     print(f"PDF: {pdf_path}  ({total} pages)")
     print(f"Language: {language}  Engine: {engine}  DPI: {dpi}")
     print(f"Output: {md_path}")
@@ -222,11 +196,8 @@ def run(
     with open(md_path, mode, encoding="utf-8") as out:
         if not done:
             out.write(f"# {pdf_path.stem}\n\n")
-            engine_name = (
-                "khatkhan OCR (Persian)" if language == "fa" else chat_model.__class__.__name__  # type: ignore[union-attr]
-            )
             out.write(
-                f"_Transcribed from `{pdf_path.name}` using {engine_name}._\n\n"
+                f"_Transcribed from `{pdf_path.name}` using {engine}._\n\n"
             )
             out.write("---\n\n")
 
@@ -235,14 +206,14 @@ def run(
             print(f"[page {page_num}/{total}] processing...", flush=True)
             t0 = time.time()
             try:
-                if language == "fa":
-                    assert ocr is not None
-                    markdown = transcribe_page_khatkhan(doc, i, ocr, dpi)
-                else:
-                    assert chat_model is not None
-                    markdown = transcribe_page_vision(
-                        doc, i, chat_model, dpi, language
-                    )
+                markdown = transcribe_page(
+                    doc,
+                    i,
+                    language=language,
+                    chat_model=chat_model,
+                    ocr=ocr,
+                    dpi=dpi,
+                )
             except Exception as exc:  # noqa: BLE001
                 print(f"  !! GIVING UP on page {page_num}: {exc}", flush=True)
                 out.write(
@@ -264,4 +235,4 @@ def run(
     print(f"Complete: {md_path} ({total} pages)")
 
 
-__all__ = ["run", "transcribe_page_vision", "transcribe_page_khatkhan"]
+__all__ = ["run", "transcribe_page"]

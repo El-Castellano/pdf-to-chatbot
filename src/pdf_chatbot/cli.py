@@ -14,7 +14,9 @@ import sys
 from pathlib import Path
 
 from .config import AppConfig
-from .models.factory import create_embedder, create_chat_model
+from .models.factory import create_embedder
+from .models.ollama import OllamaChatModel
+from .ocr.khatkhan import KhatkhanOCR
 from .pipeline.transcribe import run as transcribe_run
 from . import rag as rag_mod
 from .pipeline.chatbot import run_chatbot
@@ -64,7 +66,6 @@ def main(argv=None) -> int:
         print("RAG threshold     :", config.rag.sim_threshold)
         print("RAG max chunks    :", config.rag.max_context_chunks)
         print("Language code     :", config.language.code)
-        print("Farsi OCR engine  :", config.language.ocr_engine)
         print("Khatkhan command  :", config.language.khatkhan_command)
         print("Khatkhan Nastaliq :", config.language.nastaliq)
         print("PDF path          :", config.paths.pdf_path)
@@ -79,8 +80,6 @@ def main(argv=None) -> int:
         md_path = Path(args.md) if args.md else Path(config.paths.md_path)
 
         if language == "fa":
-            from ..ocr.khatkhan import KhatkhanOCR
-
             ocr = KhatkhanOCR(
                 command=config.language.khatkhan_command,
                 nastaliq=config.language.nastaliq,
@@ -96,8 +95,6 @@ def main(argv=None) -> int:
                 pdf_path, md_path, language="fa", ocr=ocr, dpi=args.dpi
             )
         else:
-            from ..models.ollama import OllamaChatModel
-
             chat_model = OllamaChatModel(
                 base_url=config.chat.base_url, model=config.chat.model
             )

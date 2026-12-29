@@ -136,7 +136,6 @@ a free, small, offline OCR engine for printed Persian that runs on CPU.
 2. Configure `.env` for Farsi:
    ```bash
    LANGUAGE_CODE=fa
-   Farsi_OCR_ENGINE=khatkhan
    LLM_MODEL=qwen3:1.7b   # ~1.7B params, strong multilingual (incl. Persian)
    ```
 
@@ -204,6 +203,20 @@ pdf-chatbot chat                # start the interactive chatbot
 
 `pdf-chatbot transcribe` accepts `--language en|fa` (default `en`) and `--dpi N`.
 When `--language fa`, it uses khatkhan OCR instead of the vision LLM.
+
+## Third-party credits
+
+**Khatkhan OCR (خط‌خوان)** — used for Farsi/Persian PDF transcription.
+
+* **Author:** [Reza Roustaei](https://github.com/RezaRoustaei)
+* **Project:** [khatkhan](https://github.com/RezaRoustaei/khatkhan)
+* **Description:** Free, small, private text recognition (OCR) for printed Persian. Runs offline on CPU or in the browser. Handles ZWNJ (half-space), Persian k/y, Arabic-Indic digits, footnote numbers, and Nastaliq script.
+* **License:** Apache License 2.0
+* **Model files:** Distributed separately via [GitHub releases](https://github.com/RezaRoustaei/khatkhan/releases) and [Hugging Face](https://huggingface.co/RezaRoustaei/khatkhan)
+
+Install: `pip install "khatkhan[convert]"` then `khatkhan fetch`
+
+We are grateful to Reza Roustaei for making this excellent Persian OCR tool available to the community.
 
 ## License
 
