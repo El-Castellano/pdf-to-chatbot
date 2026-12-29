@@ -13,9 +13,12 @@ subclassing the base classes or using the generic HTTP clients.
 * **RAG with "all excerpts" retrieval**: instead of returning just the top-k
   chunks, the retriever returns **every chunk above a similarity threshold** so
   the chatbot can combine evidence across multiple pages.
-* **Chatbot with voice**: speak your question into the microphone (local STT via
-  faster-whisper or Telegram TinyASR), get a cited answer, and hear it spoken
-  back via offline TTS (pyttsx3).
+* **Rich TUI chat**: terminal interface with Rich panels — see your question
+  (typed or voice-transcribed) and the cited answer clearly displayed. Voice
+  (STT/TTS) is optional; typing works out of the box.
+* **Optional voice**: speak into the microphone (faster-whisper or Telegram
+  TinyASR STT) and hear answers spoken back (pyttsx3 TTS). Toggle with
+  `--voice`/`--no-voice` and `--no-tts` flags.
 * **Farsi / Persian support**: transcribe Persian PDFs with [khatkhan OCR](https://github.com/RezaRoustaei/khatkhan) (offline, CPU-only, handles ZWNJ and Nastaliq), then chat in Farsi with a Qwen ~2B model.
 * **Modular models**: `Embedder` and `ChatModel` are abstract base classes.
   Bring your own API by subclassing them or using `HTTPEmbedder` /
@@ -51,6 +54,8 @@ pdf-chatbot-product/
 │   ├── tts/              # Text-to-speech engines
 │   │   ├── base.py       # abstract TTS base class
 │   │   └── pyttsx3.py    # pyttsx3 TTS (default)
+│   ├── ui/               # Terminal user interface (Rich)
+│   │   └── tui.py        # Rich-based chat TUI
 │   └── __main__.py       # python -m pdf_chatbot
 ├── data/                 # put your PDF here (gitignored)
 └── tests/
@@ -200,6 +205,44 @@ VOICE_RATE=170
 Then run `pdf-chatbot chat` — speak your question into the microphone, and the
 chatbot will transcribe it locally, answer with page citations, and speak the
 answer back.
+
+### TUI (Rich terminal interface)
+
+The chat command launches a Rich-based terminal UI:
+
+```
+╭─ PDF Chatbot ─────────────────────────────────────────────────────────────╮
+│ Mode: TYPING ONLY  |  TTS: ON  |  Type 'exit' to quit                     │
+╰───────────────────────────────────────────────────────────────────────────╯
+
+[You] What are the properties of copper-nickel alloys?
+
+╭─ You ─────────────────────────────────────────────────────────────────────╮
+│ What are the properties of copper-nickel alloys?                          │
+╰───────────────────────────────────────────────────────────────────────────╯
+
+╭─ Chatbot ─────────────────────────────────────────────────────────────────╮
+│ According to the context, copper-nickel alloys possess...                 │
+│                                                                           │
+│ Sources: page 7, page 14                                                  │
+╰───────────────────────────────────────────────────────────────────────────╯
+```
+
+**Voice input** (optional): choose `V` at the prompt to speak into the
+microphone. The transcribed text appears in the "You" panel. Choose `T` to
+type instead.
+
+**Text-to-speech** (optional): answers are spoken aloud by default. Use
+`--no-tts` to show answers as text only.
+
+**CLI flags:**
+```
+pdf-chatbot chat              # typing + TTS (default, if STT not configured)
+pdf-chatbot chat --voice      # enable microphone + STT
+pdf-chatbot chat --no-voice   # typing only
+pdf-chatbot chat --no-tts     # text answers, no speaking
+pdf-chatbot chat --voice --no-tts  # voice input, text-only answers
+```
 
 ## Using your own API (modular models)
 

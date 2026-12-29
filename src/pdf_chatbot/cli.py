@@ -19,9 +19,9 @@ from .models.ollama import OllamaChatModel
 from .ocr.khatkhan import KhatkhanOCR
 from .pipeline.transcribe import run as transcribe_run
 from . import rag as rag_mod
-from .pipeline.chatbot import run_chatbot
 from .stt import create_stt
 from .tts import create_tts
+from .ui import ChatTUI
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -46,6 +46,25 @@ def _build_parser() -> argparse.ArgumentParser:
     p_index.add_argument("--md", help="Markdown file to index")
 
     p_chat = sub.add_parser("chat", help="Start the interactive chatbot")
+    p_chat.add_argument(
+        "--voice",
+        action="store_true",
+        default=None,
+        help="Enable voice input (microphone + STT). Defaults to STT_PROVIDER in .env.",
+    )
+    p_chat.add_argument(
+        "--no-voice",
+        action="store_false",
+        dest="voice",
+        default=None,
+        help="Disable voice input (typing only).",
+    )
+    p_chat.add_argument(
+        "--no-tts",
+        action="store_true",
+        default=False,
+        help="Disable text-to-speech (show answers as text only).",
+    )
 
     p_config = sub.add_parser("config", help="Print resolved configuration")
 
@@ -118,16 +137,46 @@ def main(argv=None) -> int:
         return 0
 
     if args.command == "chat":
-        stt = create_stt(
-            provider=config.voice.stt_provider,
-            model_size=config.voice.stt_model,
-            language=config.voice.stt_language,
+        # Determine voice mode
+        if args.voice is not None:
+            voice_enabled = args.voice
+        else:
+            voice_enabled = config.voice.stt_provider != "none"
+
+        # Build STT only if voice is enabled
+        stt = None
+        if voice_enabled:
+            try:
+                stt = create_stt(
+                    provider=config.voice.stt_provider,
+                    model_size=config.voice.stt_model,
+                    language=config.voice.stt_language,
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[WARNING] Could not initialize STT: {exc}", file=sys.stderr)
+                print("[INFO] Falling back to typing mode.", file=sys.stderr)
+                voice_enabled = False
+
+        # Build TTS unless disabled
+        tts = None
+        if not args.no_tts and config.voice.tts_provider != "none":
+            try:
+                tts = create_tts(
+                    provider=config.voice.tts_provider,
+                    rate=config.voice.rate,
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[WARNING] Could not initialize TTS: {exc}", file=sys.stderr)
+                print("[INFO] Falling back to text-only mode.", file=sys.stderr)
+
+        tui = ChatTUI.from_config(
+            config=config,
+            stt=stt,
+            tts=tts,
+            voice_enabled=voice_enabled,
+            tts_enabled=not args.no_tts,
         )
-        tts = create_tts(
-            provider=config.voice.tts_provider,
-            rate=config.voice.rate,
-        )
-        run_chatbot(config=config, stt=stt, tts=tts)
+        tui.run()
         return 0
 
     parser.print_help()
