@@ -13,6 +13,11 @@ subclassing the base classes or using the generic HTTP clients.
 * **RAG with "all excerpts" retrieval**: instead of returning just the top-k
   chunks, the retriever returns **every chunk above a similarity threshold** so
   the chatbot can combine evidence across multiple pages.
+* **Web UI**: a polished browser chat interface (FastAPI + Tailwind) with live
+  token streaming (SSE) and a Stop button, dark mode, full RTL Persian support,
+  a conversation sidebar, page-citation chips, markdown + syntax-highlighted
+  answers, per-request model/temperature settings, browser voice input/output,
+  and PDF upload with background transcribe → index → activate.
 * **Rich TUI chat**: terminal interface with Rich panels — see your question
   (typed or voice-transcribed) and the cited answer clearly displayed. Voice
   (STT/TTS) is optional; typing works out of the box.
@@ -61,8 +66,11 @@ pdf-chatbot-product/
 │   │   └── static/
 │   │       └── index.html  # single-page chat frontend (Tailwind)
 │   └── __main__.py       # python -m pdf_chatbot
-├── data/                 # put your PDF here (gitignored)
-└── tests/
+├── requirements.txt        # core dependencies (same set as pyproject)
+├── requirements-voice.txt  # microphone recording extras
+├── test_webui.py           # end-to-end web UI QA suite (12 checks)
+├── QA_REPORT.md            # latest QA results
+└── data/                   # put your PDF here (gitignored)
 ```
 
 ## Quick start
@@ -180,8 +188,14 @@ numbers, and Nastaliq script (`KHATKHAN_NASTALIQ=true` in `.env`).
 |------|-------|------|-------|
 | Embedder | `heydariAI/persian-embeddings` | 0.6B | Apache 2.0, fine-tuned XLM-RoBERTa on Persian. Use via custom HTTP endpoint (sentence-transformers). |
 | Embedder (Ollama) | `nomic-embed-text:latest` | — | Multilingual, simpler Ollama setup. |
-| Chat | `qwen3:1.7b` | 1.7B | Strong multilingual including Persian. |
+| Chat | `qwen3.5:2b` | 1.9B | Strong multilingual including Persian. Reasoning model — keep `LLM_THINK=false` (default) or it burns its whole token budget on hidden thinking. |
+| Chat (alt) | `qwen3:1.7b` | 1.7B | Strong multilingual including Persian. |
 | Chat (alt) | `qwen2.5:1.5b` | 1.5B | Good multilingual support. |
+
+> **Reasoning-model note:** with Ollama reasoning models (Qwen3.5 family), hidden
+> "thinking" can consume the entire generation budget and return an empty answer,
+> or loop indefinitely. This project caps generations (`LLM_MAX_TOKENS`, default
+> 2048) and disables thinking by default (`LLM_THINK=false`) to keep answers fast.
 
 ### Voice (STT + TTS)
 
@@ -253,26 +267,40 @@ pdf-chatbot chat --voice --no-tts  # voice input, text-only answers
 
 ## Web UI
 
-A browser-based chat interface runs on localhost. It includes a language
-selector (English / Farsi), chat with RAG + cited sources, and optional voice.
+A browser-based chat interface served by FastAPI at **http://localhost:48092**:
 
 ```
-pdf-chatbot web                    # http://localhost:92048
-pdf-chatbot web --host 127.0.0.1   # localhost only
-pdf-chatbot web --port 8080        # custom port
+pdf-chatbot web                              # 0.0.0.0:48092
+pdf-chatbot web --host 127.0.0.1             # localhost only
+pdf-chatbot web --port 8080                  # custom port
 ```
 
 **Features:**
-- Language selector at the top (English / Farsi)
-- Type questions, get cited answers in the browser
-- Persistent chat history in the session
+- **Live streaming answers** (server-sent events) with a Stop button to cut
+  generation short
+- **Dark mode** (persisted) and responsive layout for mobile
+- **English + فارسی** — the whole UI translates, and Persian answers render
+  right-to-left with the Vazirmatn font
+- **Conversation sidebar** — create, switch, and delete chats; the book
+  remembers context across turns
+- **Cited answers** — page chips under every answer, markdown rendering,
+  syntax-highlighted code blocks, one-click copy
+- **Settings modal** — pick any Ollama model on your server, set temperature,
+  toggle voice output (spoken answers) and voice input (microphone)
+- **PDF upload** — drop a PDF into the sidebar; it is transcribed and indexed
+  in the background, then becomes the active document
+- **Health indicator** — index status and chunk count in the sidebar footer
 - Works on any device on your network (bind to `0.0.0.0`)
 
-**CLI flags:**
-```
-pdf-chatbot web              # host 0.0.0.0, port 48092
-pdf-chatbot web --host 127.0.0.1 --port 48092
-pdf-chatbot web --host 0.0.0.0 --port 8080
+**API** (also usable standalone): `GET /api/health`, `GET /api/config`,
+`GET /api/languages`, `GET /api/models`, `POST /api/chat`,
+`POST /api/chat/stream` (SSE), `POST /api/chat/reset`,
+`GET/POST /api/documents`, `DELETE /api/documents/{id}`.
+
+Run the end-to-end QA suite against a running server:
+
+```bash
+python test_webui.py 48092
 ```
 
 ## Using your own API (modular models)
