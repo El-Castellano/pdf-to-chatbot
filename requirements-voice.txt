@@ -1,7 +1,10 @@
-# Additional voice/audio dependencies for TUI microphone recording
+# Microphone recording for TUI voice input (sounddevice + scipy capture WAVs
+# that are then transcribed by faster-whisper or TinyASR).
 # Install with: pip install -r requirements-voice.txt
+# (equivalent extra: pip install -e ".[voice]")
 sounddevice>=0.4.6
 scipy>=1.11
 
-# Optional: Telegram TinyASR STT (build from source)
-# git clone https://github.com/dkaraush/tinyasr && cargo build --release --features c-api
+# Optional: Telegram TinyASR STT (alternative to faster-whisper, build from source)
+#   git clone https://github.com/dkaraush/tinyasr && cargo build --release --features c-api
+#   Set STT_PROVIDER=tinyasr in .env

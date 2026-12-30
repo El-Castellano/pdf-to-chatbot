@@ -4,24 +4,77 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdf-chatbot"
-version = "0.1.0"
-description = "Modular PDF-to-chatbot pipeline using local LFM3-Omni (Ollama) with pluggable embedder/chat model APIs."
+version = "0.2.0"
+description = "PDF-to-chatbot pipeline: Markdown transcription, RAG, and a streaming local chatbot (TUI + web UI) powered by Ollama. English and Persian/Farsi."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
+license = { text = "MIT" }
 authors = [{ name = "Lucas Castellano" }]
+keywords = ["pdf", "rag", "chatbot", "ollama", "llm", "retrieval", "persian", "farsi", "ocr", "whisper"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing :: Markup :: Markdown",
+    "Operating System :: OS Independent",
+]
 dependencies = [
+    # Config (.env loading)
+    "python-dotenv>=1.0",
+    # Ollama / custom HTTP API clients
     "requests>=2.31",
+    # RAG index math
     "numpy>=1.24",
+    # PDF rendering (transcription + Farsi OCR pipeline)
     "pymupdf>=1.23",
+    # TUI
+    "rich>=15.0",
+    # Web UI (FastAPI server + SSE streaming)
+    "fastapi>=0.169",
+    "uvicorn>=0.58",
+    "pydantic>=2.5",
+    "python-multipart>=0.0.9",  # required by the /api/documents upload endpoint
+    # Default speech-to-text provider (lazy-imported; also see requirements-voice.txt)
+    "faster-whisper>=1.0",
+    # Text-to-speech (system-native voices)
     "pyttsx3>=2.99",
 ]
 
 [project.optional-dependencies]
-voice = ["speechrecognition>=3.10", "pyaudio>=0.2.11"]
-dev = ["pytest>=7.0", "black>=23.0", "ruff>=0.1.0"]
+# Microphone recording for TUI voice input (sounddevice + scipy capture WAVs)
+voice = [
+    "sounddevice>=0.4.6",
+    "scipy>=1.11",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+
+[project.urls]
+Homepage = "https://github.com/El-Castellano/pdf-to-chatbot"
+Repository = "https://github.com/El-Castellano/pdf-to-chatbot.git"
+Issues = "https://github.com/El-Castellano/pdf-to-chatbot/issues"
 
 [project.scripts]
 pdf-chatbot = "pdf_chatbot.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# Ship the web UI frontend with the package
+[tool.setuptools.package-data]
+pdf_chatbot = ["web/static/*.html"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]

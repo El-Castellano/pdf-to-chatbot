@@ -1,16 +1,33 @@
 # Core dependencies for pdf-chatbot
 # Install with: pip install -r requirements.txt
+# (or: pip install -e .  — same core set, defined in pyproject.toml)
+
+# --- Config ---
 python-dotenv>=1.0
+
+# --- Models / Ollama + custom HTTP API clients ---
 requests>=2.31
+
+# --- RAG index ---
 numpy>=1.24
+
+# --- PDF processing (transcription, Farsi OCR pipeline) ---
 pymupdf>=1.23
-pyttsx3>=2.99
+
+# --- TUI ---
 rich>=15.0
+
+# --- Web UI (FastAPI server, SSE streaming, PDF upload) ---
 fastapi>=0.169
 uvicorn>=0.58
+pydantic>=2.5
+python-multipart>=0.0.9   # required by the /api/documents upload endpoint
 
-# ASR (Speech-to-Text) - DEFAULT voice input method
+# --- Speech-to-text (default ASR provider) ---
 faster-whisper>=1.0
 
-# Optional: additional voice/audio dependencies for TUI microphone recording
+# --- Text-to-speech (system-native voices) ---
+pyttsx3>=2.99
+
+# Optional: microphone recording for TUI voice input
 # pip install -r requirements-voice.txt

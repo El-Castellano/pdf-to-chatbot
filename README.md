@@ -57,7 +57,9 @@ pdf-chatbot-product/
 │   ├── ui/               # Terminal user interface (Rich)
 │   │   └── tui.py        # Rich-based chat TUI
 │   ├── web/              # Local web UI (FastAPI)
-│   │   └── app.py        # FastAPI app + web UI server
+│   │   ├── app.py        # FastAPI app + SSE streaming API
+│   │   └── static/
+│   │       └── index.html  # single-page chat frontend (Tailwind)
 │   └── __main__.py       # python -m pdf_chatbot
 ├── data/                 # put your PDF here (gitignored)
 └── tests/
@@ -68,6 +70,9 @@ pdf-chatbot-product/
 ### 1. Create & activate the virtual environment
 
 ```bash
+# create (once)
+python -m venv .venv
+
 # Windows (PowerShell)
 .\.venv\Scripts\Activate.ps1
 
