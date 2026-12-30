@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Book Chat — PDF Chatbot</title>
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        fontFamily: {
+          sans: ['Inter', 'Vazirmatn', 'system-ui', 'sans-serif'],
+        },
+        colors: {
+          brand: {
+            50: '#eef7ff', 100: '#d9edff', 200: '#bce0ff', 300: '#8ecdff',
+            400: '#59b0ff', 500: '#338eff', 600: '#1b6ef5', 700: '#1457e1',
+            800: '#1747b6', 900: '#193f8f', 950: '#142857',
+          },
+        },
+      },
+    },
+  };
+</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Vazirmatn:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.11/dist/purify.min.js"></script>
+
+<style>
+  [dir="rtl"], .rtl { font-family: 'Vazirmatn', 'Inter', sans-serif; }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(120,130,150,.35); border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(120,130,150,.6); }
+
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  .msg-in { animation: fadeUp .25s ease-out both; }
+
+  @keyframes blink { 0%,80%,100% { opacity: .2; } 40% { opacity: 1; } }
+  .dot { width: 6px; height: 6px; border-radius: 9999px; background: currentColor; animation: blink 1.2s infinite both; display: inline-block; }
+  .dot:nth-child(2) { animation-delay: .2s; }
+  .dot:nth-child(3) { animation-delay: .4s; }
+
+  .prose-chat { line-height: 1.65; word-break: break-word; }
+  .prose-chat p { margin: 0 0 .6em; }
+  .prose-chat p:last-child { margin-bottom: 0; }
+  .prose-chat h1, .prose-chat h2, .prose-chat h3 { font-weight: 700; margin: .8em 0 .4em; }
+  .prose-chat ul, .prose-chat ol { margin: .4em 0 .8em; padding-inline-start: 1.4em; }
+  .prose-chat ul { list-style: disc; }
+  .prose-chat ol { list-style: decimal; }
+  .prose-chat li { margin: .15em 0; }
+  .prose-chat code:not(pre code) { background: rgba(125,135,155,.18); padding: .1em .35em; border-radius: .3em; font-size: .88em; }
+  .prose-chat pre { background: #161b27; color: #e6e6e6; padding: .8em 1em; border-radius: .6em; overflow-x: auto; margin: .6em 0; font-size: .85em; }
+  .prose-chat pre code { background: transparent; padding: 0; }
+  .prose-chat blockquote { border-inline-start: 3px solid rgba(125,135,155,.4); padding-inline-start: .9em; margin: .5em 0; opacity: .85; }
+  .prose-chat a { color: #338eff; text-decoration: underline; }
+  .prose-chat table { border-collapse: collapse; margin: .6em 0; }
+  .prose-chat th, .prose-chat td { border: 1px solid rgba(125,135,155,.35); padding: .3em .7em; }
+
+  .caret::after { content: '▍'; animation: blink 1s infinite; color: #338eff; }
+
+  textarea { field-sizing: content; }
+
+  .conv-item.active { background: rgba(51,142,255,.12); color: #338eff; }
+</style>
+</head>
+
+<body class="h-screen overflow-hidden bg-slate-100 text-slate-800 dark:bg-slate-950 dark:text-slate-200 antialiased">
+
+<div class="flex h-full">
+
+  <!-- ======================= Sidebar ======================= -->
+  <aside id="sidebar"
+         class="fixed inset-y-0 start-0 z-40 w-72 -translate-x-full lg:translate-x-0 lg:static
+                transition-transform duration-200 flex flex-col
+                bg-white dark:bg-slate-900 border-e border-slate-200 dark:border-slate-800">
+    <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center shadow-sm">
+        <i class="fa-solid fa-book-open-reader"></i>
+      </div>
+      <div class="min-w-0">
+        <h1 class="font-bold text-sm leading-tight truncate">Book Chat</h1>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Talk to your PDF</p>
+      </div>
+      <button id="sidebar-close" class="ms-auto lg:hidden p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <div class="p-3">
+      <button id="new-chat"
+              class="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium
+                     bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition-colors">
+        <i class="fa-solid fa-plus text-xs"></i> New chat
+      </button>
+    </div>
+
+    <div class="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Conversations</div>
+    <nav id="conv-list" class="flex-1 overflow-y-auto px-3 space-y-1 min-h-0"></nav>
+
+    <div class="border-t border-slate-200 dark:border-slate-800 p-3">
+      <div class="flex items-center justify-between mb-2">
+        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Documents</span>
+        <label class="cursor-pointer text-[11px] font-medium text-brand-600 hover:text-brand-500">
+          <i class="fa-solid fa-upload me-1"></i>Upload PDF
+          <input type="file" id="file-input" accept="application/pdf" class="hidden">
+        </label>
+      </div>
+      <div id="doc-list" class="space-y-1 max-h-36 overflow-y-auto"></div>
+    </div>
+
+    <div class="border-t border-slate-200 dark:border-slate-800 px-4 py-2.5 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+      <span id="health-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+      <span id="health-text">Checking…</span>
+    </div>
+  </aside>
+
+  <div id="sidebar-backdrop" class="fixed inset-0 z-30 bg-black/40 hidden lg:hidden"></div>
+
+  <!-- ======================= Main ======================= -->
+  <div class="flex-1 flex flex-col min-w-0">
+
+    <!-- Header -->
+    <header class="h-14 shrink-0 flex items-center gap-2 px-3 sm:px-5
+                   bg-white/80 dark:bg-slate-900/80 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+      <button id="sidebar-open" class="lg:hidden p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i class="fa-solid fa-bars"></i>
+      </button>
+
+      <div class="min-w-0">
+        <h2 id="header-title" class="text-sm font-semibold truncate">New chat</h2>
+        <p id="header-sub" class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Loading…</p>
+      </div>
+
+      <div class="ms-auto flex items-center gap-1.5">
+        <select id="lang-select" title="Language"
+                class="text-xs rounded-lg border border-slate-200 dark:border-slate-700
+                       bg-white dark:bg-slate-800 px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500">
+          <option value="en">English</option>
+          <option value="fa">فارسی</option>
+        </select>
+
+        <button id="theme-toggle" title="Toggle theme"
+                class="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400">
+          <i class="fa-solid fa-moon"></i>
+        </button>
+
+        <button id="settings-btn" title="Settings"
+                class="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400">
+          <i class="fa-solid fa-gear"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- Messages -->
+    <main id="scroll-area" class="flex-1 overflow-y-auto">
+      <div id="messages" class="max-w-3xl mx-auto px-4 py-6 space-y-5"></div>
+
+      <!-- Empty state -->
+      <div id="empty-state" class="max-w-3xl mx-auto px-4 py-16 text-center">
+        <div class="w-16 h-16 mx-auto rounded-2xl bg-brand-600/10 text-brand-600 dark:text-brand-400
+                    flex items-center justify-center text-2xl mb-5">
+          <i class="fa-solid fa-book-open-reader"></i>
+        </div>
+        <h3 class="text-lg font-bold mb-1.5" data-i18n="empty_title">Ask me anything about the book</h3>
+        <p class="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto mb-8" data-i18n="empty_sub">
+          I've read every page. Ask about the content, ask for summaries, or just chat — I can talk about more than my pages too.
+        </p>
+        <div id="examples" class="grid sm:grid-cols-2 gap-2.5 max-w-xl mx-auto text-start"></div>
+      </div>
+    </main>
+
+    <!-- Composer -->
+    <footer class="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-4">
+      <div class="max-w-3xl mx-auto">
+        <div class="flex items-end gap-2 rounded-2xl border border-slate-200 dark:border-slate-700
+                    bg-white dark:bg-slate-800 px-3 py-2 focus-within:ring-2 focus-within:ring-brand-500/60">
+          <button id="mic-btn" title="Voice input"
+                  class="shrink-0 p-2 rounded-lg text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
+            <i class="fa-solid fa-microphone"></i>
+          </button>
+
+          <textarea id="input" rows="1" placeholder="Ask the book…"
+                    class="flex-1 resize-none bg-transparent border-0 focus:outline-none focus:ring-0
+                           text-sm py-1.5 max-h-40 placeholder:text-slate-400"></textarea>
+
+          <button id="send-btn" title="Send"
+                  class="shrink-0 w-9 h-9 rounded-xl bg-brand-600 hover:bg-brand-700 disabled:opacity-40
+                         disabled:cursor-not-allowed text-white flex items-center justify-center transition-colors">
+            <i class="fa-solid fa-paper-plane text-sm"></i>
+          </button>
+        </div>
+        <p class="text-[11px] text-slate-400 dark:text-slate-500 text-center mt-2" data-i18n="hint">
+          Answers stream live and cite page numbers from your document.
+        </p>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= Settings modal ======================= -->
+<div id="settings-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
+  <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" data-close-settings></div>
+  <div class="relative w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+      <h3 class="font-bold text-sm">Settings</h3>
+      <button data-close-settings class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <div class="p-5 space-y-5">
+      <div>
+        <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Chat model</label>
+        <select id="set-model" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+          <option value="">Server default</option>
+        </select>
+        <p id="set-model-note" class="text-[11px] text-slate-400 mt-1"></p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">
+          Temperature <span id="set-temp-val" class="font-normal">0.3</span>
+        </label>
+        <input id="set-temp" type="range" min="0" max="1.5" step="0.1" value="0.3" class="w-full accent-brand-600">
+        <div class="flex justify-between text-[10px] text-slate-400 mt-0.5"><span>Precise</span><span>Creative</span></div>
+      </div>
+
+      <label class="flex items-center gap-3 cursor-pointer">
+        <input id="set-tts" type="checkbox" class="w-4 h-4 rounded accent-brand-600">
+        <span class="text-sm">Speak answers aloud <span class="text-slate-400 text-xs">(browser TTS)</span></span>
+      </label>
+
+      <label class="flex items-center gap-3 cursor-pointer">
+        <input id="set-stt" type="checkbox" class="w-4 h-4 rounded accent-brand-600">
+        <span class="text-sm">Enable voice input <span class="text-slate-400 text-xs">(browser mic)</span></span>
+      </label>
+    </div>
+
+    <div class="px-5 py-4 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+      <button data-close-settings class="px-4 py-2 rounded-xl text-sm font-medium bg-brand-600 hover:bg-brand-700 text-white">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toast" class="fixed bottom-24 start-1/2 -translate-x-1/2 z-50 hidden px-4 py-2.5 rounded-xl text-sm
+                       bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-lg"></div>
+
+<script>
+'use strict';
+
+/* ============================== i18n ============================== */
+const I18N = {
+  en: {
+    placeholder: 'Ask the book…',
+    empty_title: 'Ask me anything about the book',
+    empty_sub: "I've read every page. Ask about the content, ask for summaries, or just chat — I can talk about more than my pages too.",
+    hint: 'Answers stream live and cite page numbers from your document.',
+    examples: [
+      "What is this book about?",
+      'Summarize the most important idea',
+      'Which pages discuss the main concepts?',
+      'Teach me something surprising from your pages',
+    ],
+    you: 'You', book: 'The Book', sources: 'Sources', copy: 'Copy', copied: 'Copied',
+    newChat: 'New chat', listening: 'Listening…', thinking: 'Thinking…',
+    healthOk: (n) => `Index ready — ${n} chunks`,
+    healthNo: 'No index loaded',
+    errNetwork: 'Connection lost. Is the server running?',
+  },
+  fa: {
+    placeholder: 'از کتاب بپرسید…',
+    empty_title: 'از کتاب درباره هر چیزی بپرسید',
+    empty_sub: 'من هر صفحه را خوانده‌ام. درباره محتوا بپرسید، خلاصه بخواهید، یا فقط گفتگو کنید — درباره موضوعات خارج از صفحاتم هم می‌توانم صحبت کنم.',
+    hint: 'پاسخ‌ها به‌صورت زنده جریان پیدا می‌کنند و شماره صفحات سند را ذکر می‌کنند.',
+    examples: [
+      'این کتاب درباره چیست؟',
+      'مهم‌ترین ایده را خلاصه کن',
+      'کدام صفحات مفاهیم اصلی را توضیح می‌دهند؟',
+      'چیز شگفت‌انگیزی از صفحاتت به من یاد بده',
+    ],
+    you: 'شما', book: 'کتاب', sources: 'منابع', copy: 'کپی', copied: 'کپی شد',
+    newChat: 'گفتگوی جدید', listening: 'در حال گوش دادن…', thinking: 'در حال فکر کردن…',
+    healthOk: (n) => `ایندکس آماده — ${n} قطعه`,
+    healthNo: 'ایندکس بارگذاری نشده',
+    errNetwork: 'ارتباط قطع شد. آیا سرور در حال اجراست؟',
+  },
+};
+function t(key) { return (I18N[S.lang] || I18N.en)[key]; }
+
+/* ============================== State ============================== */
+const S = {
+  lang: localStorage.getItem('pdfchat.lang') || 'en',
+  theme: localStorage.getItem('pdfchat.theme') || 'dark',
+  settings: Object.assign(
+    { model: '', temperature: 0.3, tts: false, stt: false },
+    JSON.parse(localStorage.getItem('pdfchat.settings') || '{}')
+  ),
+  conversations: [],   // {id, title, messages:[{role, content, sources}]}
+  activeId: null,
+  busy: false,
+  controller: null,
+  server: { chatModel: '', document: null },
+};
+
+function saveSettings() { localStorage.setItem('pdfchat.settings', JSON.stringify(S.settings)); }
+
+/* ============================== Elements ============================== */
+const $ = (id) => document.getElementById(id);
+const messagesEl = $('messages'), scrollArea = $('scroll-area'), emptyState = $('empty-state');
+const inputEl = $('input'), sendBtn = $('send-btn'), micBtn = $('mic-btn');
+const convListEl = $('conv-list'), docListEl = $('doc-list');
+const toastEl = $('toast');
+
+/* ============================== Utilities ============================== */
+function toast(msg, ms = 3000) {
+  toastEl.textContent = msg;
+  toastEl.classList.remove('hidden');
+  clearTimeout(toastEl._t);
+  toastEl._t = setTimeout(() => toastEl.classList.add('hidden'), ms);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderMarkdown(text) {
+  const raw = marked.parse(text, { breaks: true, gfm: true });
+  return DOMPurify.sanitize(raw);
+}
+
+function nearBottom() {
+  return scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight < 120;
+}
+function scrollBottom(force) {
+  if (force || nearBottom()) scrollArea.scrollTop = scrollArea.scrollHeight;
+}
+
+function activeConv() { return S.conversations.find((c) => c.id === S.activeId); }
+
+function newConversationId() {
+  return (crypto.randomUUID ? crypto.randomUUID() : 'c' + Date.now() + Math.random().toString(36).slice(2));
+}
+
+/* ============================== Theme / language ============================== */
+function applyTheme() {
+  document.documentElement.classList.toggle('dark', S.theme === 'dark');
+  $('theme-toggle').innerHTML = S.theme === 'dark'
+    ? '<i class="fa-solid fa-sun"></i>' : '<i class="fa-solid fa-moon"></i>';
+}
+
+function applyLanguage() {
+  document.documentElement.lang = S.lang;
+  document.documentElement.dir = S.lang === 'fa' ? 'rtl' : 'ltr';
+  $('lang-select').value = S.lang;
+  inputEl.placeholder = t('placeholder');
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const k = el.getAttribute('data-i18n');
+    if (I18N[S.lang][k]) el.textContent = I18N[S.lang][k];
+  });
+  renderExamples();
+  if (S.conversations.length) renderConvList();
+  updateHeader();
+}
+
+function renderExamples() {
+  const box = $('examples');
+  box.innerHTML = '';
+  t('examples').forEach((q) => {
+    const b = document.createElement('button');
+    b.className = 'px-4 py-3 rounded-xl text-sm text-start bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-brand-400 dark:hover:border-brand-600 hover:shadow-sm transition-all';
+    b.innerHTML = `<i class="fa-regular fa-lightbulb text-brand-500 me-2"></i>${escapeHtml(q)}`;
+    b.onclick = () => { inputEl.value = q; inputEl.focus(); send(); };
+    box.appendChild(b);
+  });
+}
+
+/* ============================== Sidebar ============================== */
+function renderConvList() {
+  convListEl.innerHTML = '';
+  S.conversations.forEach((c) => {
+    const item = document.createElement('div');
+    item.className = 'conv-item group flex items-center gap-2 px-3 py-2 rounded-xl cursor-pointer text-sm hover:bg-slate-100 dark:hover:bg-slate-800' + (c.id === S.activeId ? ' active' : '');
+    const title = document.createElement('span');
+    title.className = 'flex-1 truncate';
+    title.textContent = c.title || t('newChat');
+    title.onclick = () => switchConversation(c.id);
+    const del = document.createElement('button');
+    del.className = 'opacity-0 group-hover:opacity-100 p-1 rounded text-slate-400 hover:text-red-500 transition';
+    del.innerHTML = '<i class="fa-solid fa-trash-can text-xs"></i>';
+    del.onclick = (e) => { e.stopPropagation(); deleteConversation(c.id); };
+    item.append(title, del);
+    convListEl.appendChild(item);
+  });
+}
+
+function updateHeader() {
+  const c = activeConv();
+  $('header-title').textContent = c && c.title ? c.title : t('newChat');
+  const bits = [];
+  if (S.server.chatModel) bits.push(S.server.chatModel + (S.settings.model ? ` → ${S.settings.model}` : ''));
+  if (S.server.document) bits.push(S.server.document);
+  $('header-sub').textContent = bits.join(' · ') || 'Book Chat';
+}
+
+function switchConversation(id) {
+  S.activeId = id;
+  renderConvList();
+  renderMessages();
+  updateHeader();
+  closeSidebarMobile();
+}
+
+function deleteConversation(id) {
+  const conv = S.conversations.find((c) => c.id === id);
+  if (conv) {
+    fetch('/api/chat/reset', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_id: id }),
+    }).catch(() => {});
+  }
+  S.conversations = S.conversations.filter((c) => c.id !== id);
+  if (S.activeId === id) {
+    S.activeId = S.conversations.length ? S.conversations[0].id : null;
+  }
+  if (!S.activeId) startNewChat(); else { renderConvList(); renderMessages(); updateHeader(); }
+}
+
+function startNewChat() {
+  const conv = { id: newConversationId(), title: '', messages: [] };
+  S.conversations.unshift(conv);
+  S.activeId = conv.id;
+  renderConvList();
+  renderMessages();
+  updateHeader();
+  closeSidebarMobile();
+  inputEl.focus();
+}
+
+/* ============================== Message rendering ============================== */
+function msgRow(role) {
+  const wrap = document.createElement('div');
+  const isUser = role === 'user';
+  wrap.className = 'msg-in flex gap-3 ' + (isUser ? 'flex-row-reverse' : '');
+  wrap.innerHTML = `
+    <div class="shrink-0 w-8 h-8 rounded-xl flex items-center justify-center text-sm
+                ${isUser ? 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-300'
+                         : 'bg-brand-600 text-white'}">
+      <i class="fa-solid ${isUser ? 'fa-user' : 'fa-book-open-reader'}"></i>
+    </div>
+    <div class="min-w-0 max-w-[85%] ${isUser ? 'text-end' : ''}">
+      <div class="text-[11px] font-medium text-slate-400 dark:text-slate-500 mb-1">${isUser ? t('you') : t('book')}</div>
+      <div class="bubble rounded-2xl px-4 py-3 text-sm text-start
+                  ${isUser ? 'bg-brand-600 text-white rounded-tr-sm'
+                           : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-tl-sm shadow-sm'}">
+        <div class="prose-chat content"></div>
+        <div class="sources mt-2 flex flex-wrap gap-1.5"></div>
+      </div>
+      <div class="actions mt-1 flex gap-1 ${isUser ? 'justify-end' : ''}"></div>
+    </div>`;
+  messagesEl.appendChild(wrap);
+  return wrap;
+}
+
+function addCopyButton(row, getText) {
+  const actions = row.querySelector('.actions');
+  if (!actions || actions.querySelector('button')) return;
+  const btn = document.createElement('button');
+  btn.className = 'px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-brand-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition';
+  btn.innerHTML = `<i class="fa-regular fa-copy me-1"></i>${t('copy')}`;
+  btn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(getText());
+      btn.innerHTML = `<i class="fa-solid fa-check me-1"></i>${t('copied')}`;
+      setTimeout(() => { btn.innerHTML = `<i class="fa-regular fa-copy me-1"></i>${t('copy')}`; }, 1500);
+    } catch { toast('Clipboard unavailable'); }
+  };
+  actions.appendChild(btn);
+}
+
+function renderSources(sourcesEl, sources) {
+  sourcesEl.innerHTML = '';
+  if (!sources || !sources.length) return;
+  const label = document.createElement('span');
+  label.className = 'text-[11px] text-slate-400 me-1 self-center';
+  label.innerHTML = `<i class="fa-solid fa-quote-left me-1"></i>${t('sources')}`;
+  sourcesEl.appendChild(label);
+  sources.forEach((s) => {
+    const chip = document.createElement('span');
+    chip.className = 'text-[11px] px-2 py-0.5 rounded-full bg-brand-600/10 text-brand-700 dark:text-brand-300 border border-brand-600/20';
+    chip.textContent = s;
+    sourcesEl.appendChild(chip);
+  });
+}
+
+function renderMessages() {
+  messagesEl.innerHTML = '';
+  const conv = activeConv();
+  const hasMessages = conv && conv.messages.length > 0;
+  emptyState.style.display = hasMessages ? 'none' : '';
+  if (!hasMessages) return;
+  conv.messages.forEach((m) => {
+    const row = msgRow(m.role);
+    const content = row.querySelector('.content');
+    content.innerHTML = renderMarkdown(m.content);
+    content.querySelectorAll('pre code').forEach((el) => hljs.highlightElement(el));
+    renderSources(row.querySelector('.sources'), m.sources);
+    if (m.role === 'assistant') addCopyButton(row, () => m.content);
+  });
+  scrollBottom(true);
+}
+
+/* ============================== Chat ============================== */
+async function send() {
+  const text = inputEl.value.trim();
+  if (!text || S.busy) return;
+
+  if (!activeConv()) startNewChat();
+  const conv = activeConv();
+
+  conv.messages.push({ role: 'user', content: text });
+  if (!conv.title) {
+    conv.title = text.length > 42 ? text.slice(0, 42) + '…' : text;
+    renderConvList(); updateHeader();
+  }
+
+  emptyState.style.display = 'none';
+  inputEl.value = '';
+  inputEl.style.height = 'auto';
+
+  const userRow = msgRow('user');
+  userRow.querySelector('.content').innerHTML = renderMarkdown(text);
+
+  // Bot placeholder with typing dots
+  const botRow = msgRow('assistant');
+  const contentEl = botRow.querySelector('.content');
+  contentEl.innerHTML = '<span class="inline-flex gap-1 text-brand-500 py-1"><span class="dot"></span><span class="dot"></span><span class="dot"></span></span>';
+  scrollBottom(true);
+
+  setBusy(true);
+  let fullText = '';
+  let renderQueued = false;
+
+  const queueRender = () => {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      contentEl.innerHTML = renderMarkdown(fullText) + '<span class="caret"></span>';
+      scrollBottom(false);
+    });
+  };
+
+  try {
+    const resp = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: text,
+        language: S.lang,
+        conversation_id: conv.id,
+        model: S.settings.model || null,
+        temperature: S.settings.temperature,
+      }),
+      signal: S.controller.signal,
+    });
+
+    if (!resp.ok || !resp.body) {
+      let detail = `Server error (${resp.status})`;
+      try { detail = (await resp.json()).detail || detail; } catch {}
+      throw new Error(detail);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let sawError = false;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) !== -1) {
+        const rawEvent = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        for (const line of rawEvent.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+          if (payload === '[DONE]') continue;
+
+          let ev;
+          try { ev = JSON.parse(payload); } catch { continue; }
+
+          if (ev.type === 'token' && ev.content) {
+            fullText += ev.content;
+            queueRender();
+          } else if (ev.type === 'sources') {
+            renderSources(botRow.querySelector('.sources'), ev.sources);
+          } else if (ev.type === 'error') {
+            sawError = true;
+            contentEl.innerHTML =
+              `<span class="text-red-500"><i class="fa-solid fa-triangle-exclamation me-1"></i>${escapeHtml(ev.error)}</span>`;
+          }
+        }
+      }
+    }
+
+    // Finalize
+    contentEl.innerHTML = fullText ? renderMarkdown(fullText) : '';
+    if (!fullText && !sawError) {
+      contentEl.innerHTML = '<span class="text-slate-400 italic">The book stayed silent…</span>';
+    }
+    contentEl.querySelectorAll('pre code').forEach((el) => hljs.highlightElement(el));
+    addCopyButton(botRow, () => fullText);
+
+    if (fullText) {
+      conv.messages.push({ role: 'assistant', content: fullText });
+      if (S.settings.tts) speak(fullText);
+    }
+    scrollBottom(true);
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      if (fullText) {
+        contentEl.innerHTML = renderMarkdown(fullText);
+        conv.messages.push({ role: 'assistant', content: fullText });
+        addCopyButton(botRow, () => fullText);
+      } else {
+        botRow.remove();
+        conv.messages.pop(); // remove the unanswered user message
+      }
+    } else {
+      contentEl.innerHTML =
+        `<span class="text-red-500"><i class="fa-solid fa-triangle-exclamation me-1"></i>${escapeHtml(err.message || t('errNetwork'))}</span>`;
+    }
+    scrollBottom(true);
+  } finally {
+    setBusy(false);
+    S.controller = null;
+    inputEl.focus();
+  }
+}
+
+function setBusy(busy) {
+  S.busy = busy;
+  if (busy) {
+    sendBtn.innerHTML = '<i class="fa-solid fa-stop text-sm"></i>';
+    sendBtn.title = 'Stop';
+    sendBtn.classList.remove('bg-brand-600', 'hover:bg-brand-700');
+    sendBtn.classList.add('bg-red-500', 'hover:bg-red-600');
+  } else {
+    sendBtn.innerHTML = '<i class="fa-solid fa-paper-plane text-sm"></i>';
+    sendBtn.title = 'Send';
+    sendBtn.classList.add('bg-brand-600', 'hover:bg-brand-700');
+    sendBtn.classList.remove('bg-red-500', 'hover:bg-red-600');
+  }
+}
+
+/* ============================== Voice (Web Speech API) ============================== */
+let recognition = null;
+let listening = false;
+
+function initSpeech() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { micBtn.style.display = 'none'; return; }
+  recognition = new SR();
+  recognition.continuous = false;
+  recognition.interimResults = false;
+
+  recognition.onstart = () => {
+    listening = true;
+    micBtn.classList.add('text-red-500', 'animate-pulse');
+    toast(t('listening'));
+  };
+  recognition.onend = () => {
+    listening = false;
+    micBtn.classList.remove('text-red-500', 'animate-pulse');
+  };
+  recognition.onerror = (e) => {
+    if (e.error !== 'aborted') toast('Mic error: ' + e.error);
+  };
+  recognition.onresult = (e) => {
+    inputEl.value = e.results[0][0].transcript;
+    inputEl.focus();
+  };
+}
+
+micBtn.addEventListener('click', () => {
+  if (!recognition) return;
+  if (!S.settings.stt) { toast('Enable voice input in Settings first'); openSettings(); return; }
+  if (S.busy) return;
+  if (listening) { recognition.stop(); return; }
+  recognition.lang = S.lang === 'fa' ? 'fa-IR' : 'en-US';
+  try { recognition.start(); } catch {}
+});
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  // Strip markdown-ish noise for speech
+  const clean = text.replace(/[#*_`>]/g, '').slice(0, 2000);
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = S.lang === 'fa' ? 'fa-IR' : 'en-US';
+  speechSynthesis.speak(u);
+}
+
+/* ============================== Settings modal ============================== */
+function openSettings() {
+  $('set-model').value = S.settings.model;
+  $('set-temp').value = S.settings.temperature;
+  $('set-temp-val').textContent = Number(S.settings.temperature).toFixed(1);
+  $('set-tts').checked = S.settings.tts;
+  $('set-stt').checked = S.settings.stt;
+  const modal = $('settings-modal');
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  loadModels();
+}
+function closeSettings() {
+  const modal = $('settings-modal');
+  modal.classList.add('hidden');
+  modal.classList.remove('flex');
+}
+
+async function loadModels() {
+  try {
+    const resp = await fetch('/api/models');
+    const data = await resp.json();
+    const sel = $('set-model');
+    const current = sel.value;
+    sel.innerHTML = '<option value="">Server default</option>';
+    (data.models || []).forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m; opt.textContent = m;
+      sel.appendChild(opt);
+    });
+    sel.value = current;
+    $('set-model-note').textContent = data.error
+      ? 'Could not reach Ollama: ' + data.error
+      : `Server default: ${data.current}`;
+  } catch {
+    $('set-model-note').textContent = 'Could not load models.';
+  }
+}
+
+$('settings-btn').addEventListener('click', openSettings);
+document.querySelectorAll('[data-close-settings]').forEach((el) => el.addEventListener('click', closeSettings));
+
+$('set-temp').addEventListener('input', (e) => { $('set-temp-val').textContent = Number(e.target.value).toFixed(1); });
+['set-model', 'set-temp', 'set-tts', 'set-stt'].forEach((id) => {
+  $(id).addEventListener('change', () => {
+    S.settings.model = $('set-model').value;
+    S.settings.temperature = parseFloat($('set-temp').value);
+    S.settings.tts = $('set-tts').checked;
+    S.settings.stt = $('set-stt').checked;
+    saveSettings();
+    updateHeader();
+  });
+});
+
+/* ============================== Documents ============================== */
+async function loadDocuments() {
+  try {
+    const resp = await fetch('/api/documents');
+    const data = await resp.json();
+    const docs = data.documents || [];
+    docListEl.innerHTML = '';
+    if (!docs.length) {
+      docListEl.innerHTML = '<p class="text-[11px] text-slate-400 px-1">No uploads yet</p>';
+      return;
+    }
+    docs.forEach((d) => {
+      const item = document.createElement('div');
+      item.className = 'group flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs hover:bg-slate-100 dark:hover:bg-slate-800';
+      const statusIcon = {
+        queued: 'fa-clock text-slate-400', transcribing: 'fa-spinner fa-spin text-amber-500',
+        indexing: 'fa-spinner fa-spin text-amber-500', ready: 'fa-circle-check text-emerald-500',
+        error: 'fa-circle-xmark text-red-500',
+      }[d.status] || 'fa-circle text-slate-400';
+      item.innerHTML = `
+        <i class="fa-solid ${statusIcon}"></i>
+        <span class="flex-1 truncate" title="${escapeHtml(d.name)}${d.error ? '\n' + escapeHtml(d.error) : ''}">${escapeHtml(d.name)}</span>
+        <button class="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-500"><i class="fa-solid fa-trash-can"></i></button>`;
+      item.querySelector('button').onclick = async () => {
+        await fetch('/api/documents/' + d.id, { method: 'DELETE' }).catch(() => {});
+        loadDocuments();
+      };
+      docListEl.appendChild(item);
+    });
+  } catch { /* sidebar docs are best-effort */ }
+}
+
+$('file-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  toast('Uploading ' + file.name + '…');
+  try {
+    const resp = await fetch('/api/documents', { method: 'POST', body: form });
+    if (!resp.ok) throw new Error((await resp.json()).detail || 'Upload failed');
+    toast('Uploaded — transcribing in the background');
+    loadDocuments();
+  } catch (err) {
+    toast('Upload failed: ' + err.message);
+  }
+});
+
+/* ============================== Health ============================== */
+async function loadHealth() {
+  const dot = $('health-dot'), txt = $('health-text');
+  try {
+    const resp = await fetch('/api/health');
+    const data = await resp.json();
+    S.server.chatModel = data.chat_model || '';
+    S.server.document = data.document || null;
+    if (data.index_loaded) {
+      dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+      txt.textContent = t('healthOk')(data.total_chunks);
+    } else {
+      dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+      txt.textContent = t('healthNo');
+    }
+    updateHeader();
+  } catch {
+    dot.className = 'w-2 h-2 rounded-full bg-red-500';
+    txt.textContent = 'Server unreachable';
+  }
+}
+
+/* ============================== Sidebar (mobile) ============================== */
+function openSidebarMobile() {
+  $('sidebar').classList.remove('-translate-x-full');
+  $('sidebar-backdrop').classList.remove('hidden');
+}
+function closeSidebarMobile() {
+  if (window.innerWidth < 1024) {
+    $('sidebar').classList.add('-translate-x-full');
+    $('sidebar-backdrop').classList.add('hidden');
+  }
+}
+$('sidebar-open').addEventListener('click', openSidebarMobile);
+$('sidebar-close').addEventListener('click', closeSidebarMobile);
+$('sidebar-backdrop').addEventListener('click', closeSidebarMobile);
+
+/* ============================== Events ============================== */
+$('new-chat').addEventListener('click', startNewChat);
+
+sendBtn.addEventListener('click', () => {
+  if (S.busy && S.controller) { S.controller.abort(); return; }
+  send();
+});
+
+inputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+
+inputEl.addEventListener('input', () => {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + 'px';
+});
+
+$('lang-select').addEventListener('change', (e) => {
+  S.lang = e.target.value;
+  localStorage.setItem('pdfchat.lang', S.lang);
+  applyLanguage();
+});
+
+$('theme-toggle').addEventListener('click', () => {
+  S.theme = S.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('pdfchat.theme', S.theme);
+  applyTheme();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeSettings();
+    closeSidebarMobile();
+  }
+});
+
+/* ============================== Init ============================== */
+applyTheme();
+applyLanguage();
+initSpeech();
+startNewChat();
+loadHealth();
+loadDocuments();
+setInterval(loadHealth, 30000);
+inputEl.focus();
+</script>
+</body>
+</html>

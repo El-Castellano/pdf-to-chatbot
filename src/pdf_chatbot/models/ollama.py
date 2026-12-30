@@ -56,10 +56,34 @@ class OllamaChatModel(ChatModel):
         base_url: str = "http://localhost:11434",
         model: str = "lfm3-omni:latest",
         timeout: int = 300,
+        max_tokens: int = 2048,
+        think: bool | None = False,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        # Hard cap on generated tokens. Without it, a reasoning/thinking loop
+        # (common with Qwen3-family models) can generate indefinitely and block
+        # Ollama's single inference slot for every other request.
+        self.max_tokens = max_tokens
+        # Thinking models (e.g. Qwen3.5) spend most of their budget on hidden
+        # reasoning by default, which starves the actual answer. ``think``
+        # maps to Ollama's top-level "think" flag; None = server default.
+        self.think = think
+
+    def _payload(self, messages: List[Dict[str, str]], temperature: float, stream: bool) -> Dict[str, object]:
+        payload: Dict[str, object] = {
+            "model": self.model,
+            "stream": stream,
+            "messages": messages,
+            "options": {
+                "temperature": temperature,
+                "num_predict": self.max_tokens,
+            },
+        }
+        if self.think is not None:
+            payload["think"] = self.think
+        return payload
 
     def chat(
         self,
@@ -68,12 +92,7 @@ class OllamaChatModel(ChatModel):
     ) -> str:
         resp = requests.post(
             f"{self.base_url}/api/chat",
-            json={
-                "model": self.model,
-                "stream": False,
-                "messages": messages,
-                "options": {"temperature": temperature},
-            },
+            json=self._payload(messages, temperature, stream=False),
             timeout=self.timeout,
         )
         resp.raise_for_status()
@@ -90,12 +109,7 @@ class OllamaChatModel(ChatModel):
         """
         resp = requests.post(
             f"{self.base_url}/api/chat",
-            json={
-                "model": self.model,
-                "stream": True,
-                "messages": messages,
-                "options": {"temperature": temperature},
-            },
+            json=self._payload(messages, temperature, stream=True),
             stream=True,
             timeout=self.timeout,
         )

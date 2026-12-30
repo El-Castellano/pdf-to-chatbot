@@ -77,9 +77,19 @@ class ChatModelConfig:
     api_endpoint: Optional[str] = None
     api_key: Optional[str] = None
     api_model: Optional[str] = None
+    max_tokens: int = 2048
+    # Ollama "think" flag for reasoning models (Qwen3.5 etc.).
+    # None = server default; false disables hidden reasoning (much faster).
+    think: Optional[bool] = False
 
     @classmethod
     def from_env(cls) -> "ChatModelConfig":
+        think_raw = _getenv("LLM_THINK")
+        think: Optional[bool]
+        if think_raw is None:
+            think = False
+        else:
+            think = think_raw.strip().lower() in {"1", "true", "yes", "on"}
         return cls(
             provider=_getenv("LLM_PROVIDER", "ollama"),
             base_url=_getenv("LLM_BASE_URL", "http://localhost:11434"),
@@ -87,6 +97,8 @@ class ChatModelConfig:
             api_endpoint=_getenv("LLM_API_ENDPOINT"),
             api_key=_getenv("LLM_API_KEY"),
             api_model=_getenv("LLM_API_MODEL"),
+            max_tokens=_getenv_int("LLM_MAX_TOKENS", 2048),
+            think=think,
         )
 
 

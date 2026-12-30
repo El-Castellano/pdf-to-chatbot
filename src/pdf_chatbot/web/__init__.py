@@ -7,6 +7,6 @@ A FastAPI-based local web interface with:
 - Optional voice (STT/TTS) toggle
 """
 
-from .app import app, create_app, run
+from .app import create_app, run
 
-__all__ = ["app", "create_app", "run"]
+__all__ = ["create_app", "run"]

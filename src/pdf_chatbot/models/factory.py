@@ -75,6 +75,8 @@ def create_chat_model(
         return OllamaChatModel(
             base_url=config.base_url,
             model=config.model,
+            max_tokens=config.max_tokens,
+            think=config.think,
         )
     if provider == "custom":
         if not config.api_endpoint:
