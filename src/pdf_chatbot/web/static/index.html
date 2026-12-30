@@ -561,6 +561,8 @@ async function send() {
     });
   };
 
+  S.controller = new AbortController();
+
   try {
     const resp = await fetch('/api/chat/stream', {
       method: 'POST',
