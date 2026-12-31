@@ -29,7 +29,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..config import AppConfig
 from ..models.factory import create_chat_model, create_embedder
@@ -41,8 +41,11 @@ from .. import rag as rag_mod
 # Request / response models
 # --------------------------------------------------------------------------- #
 
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+
+
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=20000)
     language: str = "en"
     conversation_id: Optional[str] = None
     model: Optional[str] = None          # override the configured Ollama model
@@ -51,6 +54,40 @@ class ChatRequest(BaseModel):
 
 class ResetRequest(BaseModel):
     conversation_id: Optional[str] = None
+
+
+class ProviderSettings(BaseModel):
+    """Runtime provider settings from the web UI.
+
+    ``api_key`` is write-only: it is never returned by the API. Sending an
+    empty string keeps the current key; set ``clear_api_key`` to remove it.
+    """
+
+    provider: str = "ollama"  # "ollama" | "custom"
+    base_url: str = "http://localhost:11434"  # Ollama
+    endpoint: Optional[str] = None  # custom OpenAI-compatible endpoint
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+    clear_api_key: bool = False
+
+    @field_validator("provider")
+    @classmethod
+    def _provider_ok(cls, v: str) -> str:
+        if v not in ("ollama", "custom"):
+            raise ValueError("provider must be 'ollama' or 'custom'")
+        return v
+
+    @field_validator("base_url", "endpoint")
+    @classmethod
+    def _url_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v and not v.startswith(("http://", "https://")):
+            raise ValueError("URL must start with http:// or https://")
+        return v
+
+
+class SettingsUpdate(BaseModel):
+    chat: ProviderSettings
+    embedder: ProviderSettings
 
 
 # --------------------------------------------------------------------------- #
@@ -312,6 +349,64 @@ def _build_messages(
     return messages, sources
 
 
+
+def _provider_view(cfg) -> dict:
+    """Public view of a provider config — never includes the API key."""
+    return {
+        "provider": cfg.provider,
+        "base_url": cfg.base_url,
+        "endpoint": cfg.api_endpoint,
+        "model": cfg.api_model if cfg.provider == "custom" else cfg.model,
+        "has_api_key": bool(cfg.api_key),
+    }
+
+
+def _apply_provider(cfg, upd: ProviderSettings) -> bool:
+    """Apply UI settings to a config dataclass. Returns True if changed."""
+    before = (cfg.provider, cfg.base_url, cfg.api_endpoint, cfg.model, cfg.api_model)
+    cfg.provider = upd.provider
+    cfg.base_url = upd.base_url.rstrip("/") or cfg.base_url
+    cfg.api_endpoint = upd.endpoint
+    if upd.provider == "custom":
+        cfg.api_model = upd.model
+    elif upd.model:
+        cfg.model = upd.model
+    if upd.clear_api_key:
+        cfg.api_key = None
+    elif upd.api_key:
+        cfg.api_key = upd.api_key
+    after = (cfg.provider, cfg.base_url, cfg.api_endpoint, cfg.model, cfg.api_model)
+    return before != after or bool(upd.api_key) or upd.clear_api_key
+
+
+def _test_provider(upd: ProviderSettings, kind: str) -> dict:
+    """Connectivity check for unsaved settings (no generation, no embedding)."""
+    import requests
+
+    try:
+        if upd.provider == "ollama":
+            resp = requests.get(f"{upd.base_url.rstrip('/')}/api/tags", timeout=5)
+            resp.raise_for_status()
+            names = [m["name"] for m in resp.json().get("models", [])]
+            return {"ok": True, "detail": f"Ollama reachable, {len(names)} model(s)", "models": names}
+        if not upd.endpoint:
+            return {"ok": False, "detail": "Custom endpoint URL is required"}
+        # OpenAI-compatible: derive /models from .../chat/completions or /embeddings
+        base = upd.endpoint.rstrip("/")
+        for suffix in ("/chat/completions", "/embeddings"):
+            if base.endswith(suffix):
+                base = base[: -len(suffix)]
+                break
+        headers = {"Authorization": f"Bearer {upd.api_key}"} if upd.api_key else {}
+        resp = requests.get(f"{base}/models", headers=headers, timeout=8)
+        if resp.status_code in (401, 403):
+            return {"ok": False, "detail": f"Endpoint reachable but rejected the API key ({resp.status_code})"}
+        resp.raise_for_status()
+        names = [m.get("id", "") for m in resp.json().get("data", [])]
+        return {"ok": True, "detail": f"Endpoint reachable, {len(names)} model(s)", "models": names}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "detail": str(exc)}
+
 # --------------------------------------------------------------------------- #
 # App factory
 # --------------------------------------------------------------------------- #
@@ -363,8 +458,10 @@ def create_app(
             "host": state.host,
             "port": state.port,
             "language": config.language.code,
-            "chat_model": config.chat.model,
-            "embedder_model": config.embedder.model,
+            "chat_model": config.chat.api_model if config.chat.provider == "custom" else config.chat.model,
+            "embedder_model": config.embedder.api_model if config.embedder.provider == "custom" else config.embedder.model,
+            "chat": _provider_view(config.chat),
+            "embedder": _provider_view(config.embedder),
             "stt_provider": config.voice.stt_provider,
             "tts_provider": config.voice.tts_provider,
         }
@@ -382,17 +479,69 @@ def create_app(
 
     @app.get("/api/models")
     async def models():
-        """List chat models available on the Ollama server."""
-        try:
-            import requests
+        """List chat models available from the configured provider."""
+        current = config.chat.api_model if config.chat.provider == "custom" else config.chat.model
+        upd = ProviderSettings(
+            provider=config.chat.provider,
+            base_url=config.chat.base_url,
+            endpoint=config.chat.api_endpoint,
+            model=current,
+            api_key=config.chat.api_key,
+        )
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, _test_provider, upd, "chat")
+        return {
+            "models": result.get("models", []),
+            "current": current,
+            "provider": config.chat.provider,
+            "error": None if result["ok"] else result["detail"],
+        }
 
-            base = config.chat.base_url.rstrip("/")
-            resp = requests.get(f"{base}/api/tags", timeout=5)
-            resp.raise_for_status()
-            names = [m["name"] for m in resp.json().get("models", [])]
-            return {"models": names, "current": config.chat.model}
+    # ---- Settings ---------------------------------------------------------- #
+
+    @app.get("/api/settings")
+    async def get_settings():
+        return {"chat": _provider_view(config.chat), "embedder": _provider_view(config.embedder)}
+
+    @app.post("/api/settings")
+    async def update_settings(req: SettingsUpdate):
+        """Apply provider settings at runtime (in memory; .env stays the
+        persistent source, so a restart reverts to it). API keys are kept
+        server-side only and never echoed back."""
+        if req.chat.provider == "custom" and not req.chat.endpoint:
+            raise HTTPException(status_code=400, detail="Custom chat endpoint URL is required")
+        if req.embedder.provider == "custom" and not req.embedder.endpoint:
+            raise HTTPException(status_code=400, detail="Custom embedder endpoint URL is required")
+        chat_changed = _apply_provider(config.chat, req.chat)
+        embedder_changed = _apply_provider(config.embedder, req.embedder)
+        warnings = []
+        try:
+            if chat_changed:
+                state.chat_model = create_chat_model(config=config.chat)
+                with state._model_cache_lock:
+                    state._model_cache.clear()
+            if embedder_changed:
+                state.embedder = create_embedder(config=config.embedder)
+                warnings.append(
+                    "Embedder changed: existing index vectors may not match the "
+                    "new embedder — re-upload or rebuild the index."
+                )
         except Exception as exc:  # noqa: BLE001
-            return {"models": [], "current": config.chat.model, "error": str(exc)}
+            raise HTTPException(status_code=400, detail=f"Could not apply settings: {exc}")
+        return {
+            "status": "applied",
+            "chat": _provider_view(config.chat),
+            "embedder": _provider_view(config.embedder),
+            "warnings": warnings,
+        }
+
+    @app.post("/api/settings/test")
+    async def test_settings(req: SettingsUpdate):
+        loop = asyncio.get_running_loop()
+        chat = await loop.run_in_executor(None, _test_provider, req.chat, "chat")
+        embedder = await loop.run_in_executor(None, _test_provider, req.embedder, "embedder")
+        # Never echo keys back; results contain only status/detail/models.
+        return {"chat": chat, "embedder": embedder}
 
     # ---- Chat ------------------------------------------------------------- #
 
@@ -479,13 +628,24 @@ def create_app(
         safe_name = re.sub(r"[^\w.\- ]", "_", file.filename or "document.pdf")
         pdf_path = uploads_dir / f"{doc_id}_{safe_name}"
 
-        data = await file.read()
-        pdf_path.write_bytes(data)
+        size = 0
+        with open(pdf_path, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    out.close()
+                    pdf_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"PDF too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
+                    )
+                out.write(chunk)
+        data = b""  # size tracked above; file already on disk
 
         doc = {
             "id": doc_id,
             "name": safe_name,
-            "size": len(data),
+            "size": size,
             "status": "queued",
             "error": None,
             "created": time.time(),
