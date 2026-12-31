@@ -9,7 +9,7 @@ description = "PDF-to-chatbot pipeline: Markdown transcription, RAG, and a strea
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Lucas Castellano" }]
+authors = [{ name = "Amirabbas Mohammadi" }]
 keywords = ["pdf", "rag", "chatbot", "ollama", "llm", "retrieval", "persian", "farsi", "ocr", "whisper"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -39,10 +39,6 @@ dependencies = [
     "uvicorn>=0.58",
     "pydantic>=2.5",
     "python-multipart>=0.0.9",  # required by the /api/documents upload endpoint
-    # Default speech-to-text provider (lazy-imported; also see requirements-voice.txt)
-    "faster-whisper>=1.0",
-    # Text-to-speech (system-native voices)
-    "pyttsx3>=2.99",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +46,8 @@ dependencies = [
 voice = [
     "sounddevice>=0.4.6",
     "scipy>=1.11",
+    "faster-whisper>=1.0",
+    "pyttsx3>=2.99",
 ]
 dev = [
     "pytest>=8.0",
@@ -78,3 +76,6 @@ target-version = "py310"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
