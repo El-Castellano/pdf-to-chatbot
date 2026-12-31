@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-import pyttsx3
-
 from .base import TTS
 
 
@@ -18,13 +16,15 @@ class Pyttsx3TTS(TTS):
     """TTS backed by pyttsx3 (system-native voices)."""
 
     def __init__(self, rate: int = 170, voice_id: Optional[str] = None):
-        self._engine: Optional[pyttsx3.Engine] = None
+        self._engine = None
         self.rate = rate
         self.voice_id = voice_id
 
     @property
-    def engine(self) -> pyttsx3.Engine:
+    def engine(self):
         if self._engine is None:
+            import pyttsx3  # lazy: voice extra only
+
             self._engine = pyttsx3.init()
             self._engine.setProperty("rate", self.rate)
             if self.voice_id:
