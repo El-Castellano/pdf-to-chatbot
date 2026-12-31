@@ -34,7 +34,7 @@ subclassing the base classes or using the generic HTTP clients.
 ## Project layout
 
 ```
-pdf-chatbot-product/
+pdf-to-chatbot/
 ├── .env.example          # copy to .env and edit
 ├── .gitignore
 ├── pyproject.toml
@@ -74,6 +74,11 @@ pdf-chatbot-product/
 ```
 
 ## Quick start
+
+```bash
+git clone https://github.com/El-Castellano/pdf-to-chatbot.git
+cd pdf-to-chatbot
+```
 
 ### 1. Create & activate the virtual environment
 
@@ -124,7 +129,7 @@ Place your PDF in `data/` (or point `PDF_PATH` in `.env` at it), then:
 
 ```bash
 # via CLI
-pdf-chatbot transcribe data/Book - Chapter 8.pdf --md data/Book - Chapter 8.md
+pdf-chatbot transcribe data/book.pdf --md data/book.md
 
 # or
 python -m pdf_chatbot transcribe ...
@@ -270,8 +275,8 @@ pdf-chatbot chat --voice --no-tts  # voice input, text-only answers
 A browser-based chat interface served by FastAPI at **http://localhost:48092**:
 
 ```
-pdf-chatbot web                              # 0.0.0.0:48092
-pdf-chatbot web --host 127.0.0.1             # localhost only
+pdf-chatbot web                              # 127.0.0.1:48092 (localhost only)
+pdf-chatbot web --host 0.0.0.0               # LAN access — see security note
 pdf-chatbot web --port 8080                  # custom port
 ```
 
@@ -290,7 +295,11 @@ pdf-chatbot web --port 8080                  # custom port
 - **PDF upload** — drop a PDF into the sidebar; it is transcribed and indexed
   in the background, then becomes the active document
 - **Health indicator** — index status and chunk count in the sidebar footer
-- Works on any device on your network (bind to `0.0.0.0`)
+- Works on any device on your network if you bind to `0.0.0.0`
+
+> **Security note:** the web UI has no authentication. It binds to localhost
+> (`127.0.0.1`) by default. Only use `--host 0.0.0.0` on a trusted network,
+> and never expose it directly to the internet.
 
 **API** (also usable standalone): `GET /api/health`, `GET /api/config`,
 `GET /api/languages`, `GET /api/models`, `POST /api/chat`,
