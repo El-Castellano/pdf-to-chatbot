@@ -68,7 +68,7 @@ where = ["src"]
 
 # Ship the web UI frontend with the package
 [tool.setuptools.package-data]
-pdf_chatbot = ["web/static/*.html"]
+pdf_chatbot = ["web/static/*.html", "web/static/vendor/*", "web/static/vendor/fonts/*", "web/static/vendor/webfonts/*"]
 
 [tool.ruff]
 line-length = 100

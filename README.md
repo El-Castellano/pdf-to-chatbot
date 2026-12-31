@@ -6,6 +6,10 @@ models via Ollama. The default/recommended stack is **LFM3-Omni** (chat) +
 swap in any API (OpenAI, Anthropic, Azure, a private endpoint, etc.) by
 subclassing the base classes or using the generic HTTP clients.
 
+![Book Chat web UI](docs/screenshot.png)
+
+![Settings: custom API provider](docs/screenshot-settings.png)
+
 ## Features
 
 * **PDF → Markdown**: render each page as an image, transcribe with a vision-capable
