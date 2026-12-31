@@ -8,3 +8,6 @@ scipy>=1.11
 # Optional: Telegram TinyASR STT (alternative to faster-whisper, build from source)
 #   git clone https://github.com/dkaraush/tinyasr && cargo build --release --features c-api
 #   Set STT_PROVIDER=tinyasr in .env
+
+faster-whisper>=1.0
+pyttsx3>=2.99
