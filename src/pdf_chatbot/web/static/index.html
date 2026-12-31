@@ -210,7 +210,7 @@
 <!-- ======================= Settings modal ======================= -->
 <div id="settings-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4">
   <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" data-close-settings></div>
-  <div class="relative w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl">
+  <div class="relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl">
     <div class="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
       <h3 class="font-bold text-sm">Settings</h3>
       <button data-close-settings class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400">
@@ -218,14 +218,94 @@
       </button>
     </div>
 
-    <div class="p-5 space-y-5">
-      <div>
-        <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Chat model</label>
-        <select id="set-model" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
-          <option value="">Server default</option>
-        </select>
-        <p id="set-model-note" class="text-[11px] text-slate-400 mt-1"></p>
+    <div class="p-5 space-y-6">
+      <!-- Chat provider -->
+      <section class="space-y-3">
+        <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400">Chat model</h4>
+        <div>
+          <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Provider</label>
+          <select id="set-chat-provider" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+            <option value="ollama">Ollama (local)</option>
+            <option value="custom">Custom API (OpenAI-compatible)</option>
+          </select>
+        </div>
+        <div id="chat-ollama-fields" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Ollama URL</label>
+            <input id="set-chat-base-url" type="url" placeholder="http://localhost:11434" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Model</label>
+            <select id="set-model" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+              <option value="">Server default</option>
+            </select>
+            <p id="set-model-note" class="text-[11px] text-slate-400 mt-1"></p>
+          </div>
+        </div>
+        <div id="chat-custom-fields" class="space-y-3 hidden">
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Endpoint URL</label>
+            <input id="set-chat-endpoint" type="url" placeholder="https://api.example.com/v1/chat/completions" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Model name</label>
+            <input id="set-chat-custom-model" type="text" placeholder="gpt-4o-mini" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">API key</label>
+            <input id="set-chat-api-key" type="password" autocomplete="off" placeholder="Leave blank to keep current key" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+            <p class="text-[11px] text-slate-400 mt-1">Sent to your local server only, kept in memory, never shown again. <span id="set-chat-key-state"></span></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Embedder provider -->
+      <details class="space-y-3">
+        <summary class="text-xs font-bold uppercase tracking-wider text-slate-400 cursor-pointer">Embedder (advanced)</summary>
+        <div class="space-y-3 pt-3">
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Provider</label>
+            <select id="set-emb-provider" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+              <option value="ollama">Ollama (local)</option>
+              <option value="custom">Custom API (OpenAI-compatible)</option>
+            </select>
+          </div>
+          <div id="emb-ollama-fields" class="space-y-3">
+            <div>
+              <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Ollama URL</label>
+              <input id="set-emb-base-url" type="url" placeholder="http://localhost:11434" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Embedding model</label>
+              <input id="set-emb-model" type="text" placeholder="nomic-embed-text:latest" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+            </div>
+          </div>
+          <div id="emb-custom-fields" class="space-y-3 hidden">
+            <div>
+              <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Endpoint URL</label>
+              <input id="set-emb-endpoint" type="url" placeholder="https://api.example.com/v1/embeddings" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">Model name</label>
+              <input id="set-emb-custom-model" type="text" placeholder="text-embedding-3-small" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">API key</label>
+              <input id="set-emb-api-key" type="password" autocomplete="off" placeholder="Leave blank to keep current key" class="w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500">
+              <p class="text-[11px] text-slate-400 mt-1"><span id="set-emb-key-state"></span> Changing the embedder requires rebuilding the index.</p>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="flex items-center gap-2">
+        <button id="set-test" class="px-3 py-2 rounded-xl text-sm font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800">Test connection</button>
+        <button id="set-apply" class="px-3 py-2 rounded-xl text-sm font-medium bg-brand-600 hover:bg-brand-700 text-white">Apply</button>
+        <span id="set-status" class="text-[11px] text-slate-400"></span>
       </div>
+      <p class="text-[11px] text-slate-400">Applied settings live in server memory; restart reverts to your <code>.env</code>.</p>
+
+      <hr class="border-slate-200 dark:border-slate-800">
 
       <div>
         <label class="block text-xs font-semibold mb-1.5 text-slate-500 dark:text-slate-400">
@@ -719,15 +799,74 @@ function speak(text) {
 }
 
 /* ============================== Settings modal ============================== */
+function toggleProviderFields() {
+  $('chat-ollama-fields').classList.toggle('hidden', $('set-chat-provider').value !== 'ollama');
+  $('chat-custom-fields').classList.toggle('hidden', $('set-chat-provider').value !== 'custom');
+  $('emb-ollama-fields').classList.toggle('hidden', $('set-emb-provider').value !== 'ollama');
+  $('emb-custom-fields').classList.toggle('hidden', $('set-emb-provider').value !== 'custom');
+}
+
+function collectProviderSettings() {
+  const chatProvider = $('set-chat-provider').value;
+  const embProvider = $('set-emb-provider').value;
+  return {
+    chat: {
+      provider: chatProvider,
+      base_url: $('set-chat-base-url').value.trim() || 'http://localhost:11434',
+      endpoint: $('set-chat-endpoint').value.trim() || null,
+      model: chatProvider === 'custom'
+        ? ($('set-chat-custom-model').value.trim() || null)
+        : ($('set-model').value || null),
+      api_key: $('set-chat-api-key').value || null,
+    },
+    embedder: {
+      provider: embProvider,
+      base_url: $('set-emb-base-url').value.trim() || 'http://localhost:11434',
+      endpoint: $('set-emb-endpoint').value.trim() || null,
+      model: embProvider === 'custom'
+        ? ($('set-emb-custom-model').value.trim() || null)
+        : ($('set-emb-model').value.trim() || null),
+      api_key: $('set-emb-api-key').value || null,
+    },
+  };
+}
+
+async function loadServerSettings() {
+  try {
+    const data = await (await fetch('/api/settings')).json();
+    const fill = (prefix, v) => {
+      $(`set-${prefix}-provider`).value = v.provider || 'ollama';
+      $(`set-${prefix}-base-url`).value = v.base_url || 'http://localhost:11434';
+      $(`set-${prefix}-endpoint`).value = v.endpoint || '';
+      $(`set-${prefix}-key-state`).textContent = v.has_api_key ? 'A key is currently set.' : 'No key set.';
+      if (prefix === 'chat') {
+        $('set-chat-custom-model').value = v.provider === 'custom' ? (v.model || '') : '';
+      } else {
+        $('set-emb-model').value = v.provider === 'ollama' ? (v.model || '') : '';
+        $('set-emb-custom-model').value = v.provider === 'custom' ? (v.model || '') : '';
+      }
+    };
+    fill('chat', data.chat || {});
+    fill('emb', data.embedder || {});
+    toggleProviderFields();
+  } catch {
+    $('set-status').textContent = 'Could not load server settings.';
+  }
+}
+
 function openSettings() {
   $('set-model').value = S.settings.model;
   $('set-temp').value = S.settings.temperature;
   $('set-temp-val').textContent = Number(S.settings.temperature).toFixed(1);
   $('set-tts').checked = S.settings.tts;
   $('set-stt').checked = S.settings.stt;
+  $('set-chat-api-key').value = '';
+  $('set-emb-api-key').value = '';
+  $('set-status').textContent = '';
   const modal = $('settings-modal');
   modal.classList.remove('hidden');
   modal.classList.add('flex');
+  loadServerSettings();
   loadModels();
 }
 function closeSettings() {
@@ -750,7 +889,7 @@ async function loadModels() {
     });
     sel.value = current;
     $('set-model-note').textContent = data.error
-      ? 'Could not reach Ollama: ' + data.error
+      ? 'Could not reach provider: ' + data.error
       : `Server default: ${data.current}`;
   } catch {
     $('set-model-note').textContent = 'Could not load models.';
@@ -759,6 +898,46 @@ async function loadModels() {
 
 $('settings-btn').addEventListener('click', openSettings);
 document.querySelectorAll('[data-close-settings]').forEach((el) => el.addEventListener('click', closeSettings));
+$('set-chat-provider').addEventListener('change', toggleProviderFields);
+$('set-emb-provider').addEventListener('change', toggleProviderFields);
+
+$('set-test').addEventListener('click', async () => {
+  $('set-status').textContent = 'Testing…';
+  try {
+    const resp = await fetch('/api/settings/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(collectProviderSettings()),
+    });
+    const data = await resp.json();
+    $('set-status').textContent =
+      `Chat: ${data.chat.ok ? '✓' : '✗'} ${data.chat.detail} · Embedder: ${data.embedder.ok ? '✓' : '✗'} ${data.embedder.detail}`;
+  } catch (err) {
+    $('set-status').textContent = 'Test failed: ' + err.message;
+  }
+});
+
+$('set-apply').addEventListener('click', async () => {
+  $('set-status').textContent = 'Applying…';
+  try {
+    const resp = await fetch('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(collectProviderSettings()),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'Apply failed');
+    $('set-chat-api-key').value = '';
+    $('set-emb-api-key').value = '';
+    S.settings.model = '';
+    saveSettings();
+    $('set-status').textContent = 'Applied.' + ((data.warnings || []).length ? ' ' + data.warnings.join(' ') : '');
+    toast('Settings applied');
+    loadHealth();
+    loadModels();
+    loadServerSettings();
+  } catch (err) {
+    $('set-status').textContent = 'Apply failed: ' + err.message;
+  }
+});
 
 $('set-temp').addEventListener('input', (e) => { $('set-temp-val').textContent = Number(e.target.value).toFixed(1); });
 ['set-model', 'set-temp', 'set-tts', 'set-stt'].forEach((id) => {
