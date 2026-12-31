@@ -29,6 +29,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from ..config import AppConfig
@@ -429,6 +430,8 @@ def create_app(
 
     state = ServerState(config, embedder, chat_model)
     app = FastAPI(title="pdf-chatbot", version="0.2.0")
+    # Vendored CSS/JS/fonts so the UI works fully offline (no CDN calls).
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.state.server_state = state
 
     # ---- UI --------------------------------------------------------------- #
