@@ -75,8 +75,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_web = sub.add_parser("web", help="Start the local web UI")
     p_web.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Host to bind the web server to (default: 0.0.0.0)",
+        default="127.0.0.1",
+        help="Host to bind the web server to (default: 127.0.0.1, localhost only)",
     )
     p_web.add_argument(
         "--port",
