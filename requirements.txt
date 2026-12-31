@@ -23,11 +23,5 @@ uvicorn>=0.58
 pydantic>=2.5
 python-multipart>=0.0.9   # required by the /api/documents upload endpoint
 
-# --- Speech-to-text (default ASR provider) ---
-faster-whisper>=1.0
-
-# --- Text-to-speech (system-native voices) ---
-pyttsx3>=2.99
-
 # Optional: microphone recording for TUI voice input
 # pip install -r requirements-voice.txt
