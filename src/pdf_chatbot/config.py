@@ -121,15 +121,15 @@ class RAGConfig:
 
 @dataclass
 class PathConfig:
-    pdf_path: str = "data/Book - Chapter 8.pdf"
-    md_path: str = "data/Book - Chapter 8.md"
+    pdf_path: str = "data/book.pdf"
+    md_path: str = "data/book.md"
     index_dir: str = "rag_index"
 
     @classmethod
     def from_env(cls) -> "PathConfig":
         return cls(
-            pdf_path=_getenv("PDF_PATH", "data/Book - Chapter 8.pdf"),
-            md_path=_getenv("MD_PATH", "data/Book - Chapter 8.md"),
+            pdf_path=_getenv("PDF_PATH", "data/book.pdf"),
+            md_path=_getenv("MD_PATH", "data/book.md"),
             index_dir=_getenv("INDEX_DIR", "rag_index"),
         )
 
